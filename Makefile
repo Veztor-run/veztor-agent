@@ -7,13 +7,13 @@ PKG     := github.com/Veztor-run/veztor-agent
 # only on the source, the Go version and VERSION.
 GOFLAGS_RELEASE := -trimpath -buildvcs=false
 LDFLAGS := -s -w -X $(PKG)/internal/version.Version=$(VERSION)
-
-export CGO_ENABLED := 0
+# Static binaries. Only for builds: the race detector in `make test` needs cgo.
+GOBUILD := CGO_ENABLED=0 go build $(GOFLAGS_RELEASE) -ldflags "$(LDFLAGS)"
 
 .PHONY: build test lint dist clean
 
 build:
-	go build $(GOFLAGS_RELEASE) -ldflags "$(LDFLAGS)" -o veztor-agent ./cmd/veztor-agent
+	$(GOBUILD) -o veztor-agent ./cmd/veztor-agent
 
 test:
 	go test -race -count=1 ./...
@@ -25,7 +25,7 @@ lint:
 dist:
 	rm -rf dist && mkdir dist
 	for arch in amd64 arm64; do \
-	  GOOS=linux GOARCH=$$arch go build $(GOFLAGS_RELEASE) -ldflags "$(LDFLAGS)" \
+	  GOOS=linux GOARCH=$$arch $(GOBUILD) \
 	    -o dist/veztor-agent_linux_$$arch ./cmd/veztor-agent || exit 1; \
 	done
 	cp packaging/veztor-agent.service dist/
