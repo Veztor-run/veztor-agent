@@ -1,0 +1,40 @@
+[Unit]
+Description=Veztor inventory agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=veztor
+Group=veztor
+ExecStart=/usr/local/bin/veztor-agent run
+Restart=on-failure
+RestartSec=30
+# Exit code 3 means the server revoked this agent; do not restart-loop.
+RestartPreventExitStatus=3
+
+# Hardening: the agent only needs outbound network and read access to package databases and
+# the project folders listed in /etc/veztor/agent.yaml.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+# AF_UNIX is needed only for the optional Docker inventory (scan.docker); it lets the agent reach the local
+# Docker socket, nothing else. Remove it if you never enable Docker inventory.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+StateDirectory=veztor
+StateDirectoryMode=0700
+MemoryMax=96M
+CPUQuota=20%
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target
