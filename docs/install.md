@@ -48,7 +48,7 @@ You can also rebuild the release yourself and compare checksums: see "Check a re
 
 ### Or build from source
 
-Requires Go 1.26.11 or newer (older Go releases have known standard-library vulnerabilities).
+Requires Go 1.26.12 or newer (older Go releases have known standard-library vulnerabilities).
 
 ```bash
 git clone https://github.com/Veztor-run/veztor-agent.git && cd veztor-agent

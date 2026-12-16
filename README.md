@@ -33,7 +33,7 @@ to build from source, see [docs/install.md](docs/install.md).
 
 ## Build and check
 
-Requires Go 1.26.11 or newer.
+Requires Go 1.26.12 or newer.
 
 ```bash
 make test                      # go test -race ./...
