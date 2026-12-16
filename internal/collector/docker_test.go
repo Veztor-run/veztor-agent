@@ -158,7 +158,14 @@ func TestDockerInventoriesImagesOfRunningContainers(t *testing.T) {
 		images: map[string]fakeImage{"sha256:aaa": debianImage("sha256:aaa", "shop/web:1.4"), "sha256:bbb": debianImage("sha256:bbb")},
 	}
 	startDocker(t, fd)
-	col := Collect(context.Background(), dockerCfg())
+
+	// Until Veztor says container names are allowed, none is sent.
+	if sent, _ := json.Marshal(Collect(context.Background(), dockerCfg()).Assets); strings.Contains(string(sent), "web-1") {
+		t.Fatalf("container name sent without being allowed: %s", sent)
+	}
+	cfg := dockerCfg()
+	cfg.Scan.ContainerNames = true
+	col := Collect(context.Background(), cfg)
 
 	var img *inventory.Asset
 	for _, a := range col.Assets {
@@ -396,6 +403,7 @@ func TestDockerNamesCanBeTurnedOffAndLocalBuildsAreRecognised(t *testing.T) {
 	off := false
 	cfg := dockerCfg()
 	cfg.Scan.DockerNames = &off
+	cfg.Scan.ContainerNames = true // refusing on the server wins over allowing in Veztor
 	col := Collect(context.Background(), cfg)
 	sent, _ := json.Marshal(col)
 	for _, private := range []string{"web-1", "shop/web", "repo@sha256"} {
@@ -482,6 +490,7 @@ func TestDockerSendsHubReferenceOnlyWithNames(t *testing.T) {
 	off := false
 	cfg := dockerCfg()
 	cfg.Scan.DockerNames = &off
+	cfg.Scan.ContainerNames = true // refusing on the server wins over allowing in Veztor
 	for _, as := range Collect(context.Background(), cfg).Assets {
 		for k := range as.Attrs {
 			if strings.HasPrefix(k, "hub_") {

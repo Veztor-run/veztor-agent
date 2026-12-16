@@ -218,6 +218,10 @@ func cmdPreview(args []string) int {
 	if !ok {
 		return exitFailure
 	}
+	// Whether container names are allowed is known from the last heartbeat, if this user may read the state.
+	if st, err := identity.Load(cfg.StateDir); err == nil {
+		cfg.Scan.ContainerNames = st.ContainerNames
+	}
 	col := collector.Collect(context.Background(), cfg)
 	hb, _ := scheduler.NewHeartbeat(cfg, version.Version, col, nil)
 

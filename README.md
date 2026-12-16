@@ -17,7 +17,8 @@ possible:
   re-checks each against your machine and the only command it can ever run is
   `apt-get install --only-upgrade --no-remove -- <names>`.
 - **Minimal data.** It sends package names and versions, the OS version, and names _you_ choose. Your hostname,
-  folder paths, container names and image tags stay on the machine. [DATA.md](DATA.md) lists every field.
+  folder paths and environment variables stay on the machine. With Docker scanning, image tags are sent (turn off with
+  `docker_names: false`), and container names only if you allow them in Veztor. [DATA.md](DATA.md) lists every field.
 - **Checkable.** `veztor-agent preview` prints exactly what would be sent, without sending it.
 - **Small.** About 2,400 lines of Go and one dependency (`gopkg.in/yaml.v3`). Under systemd it runs as its own
   unprivileged user with a read-only filesystem, a 96 MB memory cap and 20% of one CPU.

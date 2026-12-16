@@ -29,7 +29,8 @@ image. Of the Docker API responses it keeps only the container id and names, ima
 whether the image came from a registry (it has a registry digest) or was built on this machine. For images from Docker Hub only (no other registry), it also keeps the repository, the registry digest and the tag, so that
 Veztor's server can ask Docker Hub whether this exact image is published there and whether its tag has moved on. No registry digest
 is sent for images from other registries or built here.
-Set `scan.docker_names: false` to keep tags, container names and the Docker Hub details on the machine.
+Names of running containers are sent only after an owner or admin allows it in Veztor (off by default). Set
+`scan.docker_names: false` to keep tags, container names and the Docker Hub details on the machine whatever Veztor says.
 
 It reads nothing else: no source code, no other files, no environment variables, no shell history, no process list, no
 network configuration, no user accounts.
@@ -69,7 +70,7 @@ All requests go to the `server_url` you configured, over HTTPS (plain HTTP only 
 | `display_name`                       | the server's `name`, the project's `name` (default `npm project 1`), or the image's first tag (`image` plus the 12-character image id with `docker_names: false`)                                                         |
 | `attrs` (server)                     | OS name, id, version and codename, CPU architecture, `package_manager: dpkg`                                                                                             |
 | `attrs` (project)                    | `type`, `lockfile` (`package-lock.json` or `composer.lock`), `ecosystem`                                                                                                 |
-| `attrs` (image)                      | `runtime: docker`, the image id, CPU architecture, OS fields, package manager, `source` (`registry` or `local`), a note when the image has no package list, and, unless `docker_names: false`, `tags` and `containers` (up to 5 tags and 10 container names), and for Docker Hub images `hub_repo`, `hub_digest` and `hub_tag`                                             |
+| `attrs` (image)                      | `runtime: docker`, the image id, CPU architecture, OS fields, package manager, `source` (`registry` or `local`), a note when the image has no package list, and, unless `docker_names: false`, `tags` (up to 5); `containers` (up to 10 names) only if also allowed in Veztor; and for Docker Hub images `hub_repo`, `hub_digest` and `hub_tag`                                             |
 | `components`                         | per package: ecosystem, name, version, and where relevant the Debian source package and version, architecture, and whether an npm/Composer dependency is `prod` or `dev` |
 
 Snapshots are gzip-compressed on the wire.

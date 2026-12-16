@@ -237,7 +237,7 @@ func collectDocker(ctx context.Context, cfg config.Config, machineID string) doc
 	}
 	for _, g := range order {
 		key := inventory.ImageKey(machineID, g.imageID)
-		asset, supported, err := collectImage(ctx, c, machineID, g.imageID, g.rep, g.names, cfg.Scan.SendDockerNames())
+		asset, supported, err := collectImage(ctx, c, machineID, g.imageID, g.rep, g.names, cfg.Scan.SendDockerNames(), cfg.Scan.SendContainerNames())
 		if err != nil {
 			failed++
 			if firstErr == "" {
@@ -288,7 +288,7 @@ func countRunning(cs []dockerContainer) int {
 
 // collectImage builds the asset for one image. `supported` is false when the image is not Debian or
 // Ubuntu based (it is still recorded, with no components, so it shows up and can be matched later).
-func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, container string, containerNames []string, sendNames bool) (*inventory.Asset, bool, error) {
+func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, container string, containerNames []string, sendNames, sendContainers bool) (*inventory.Asset, bool, error) {
 	var img dockerImage
 	if err := c.getJSON(ctx, "/images/"+url.PathEscape(imageID)+"/json", nil, &img); err != nil {
 		return nil, false, fmt.Errorf("image %s: %w", shortImageID(imageID), err)
@@ -327,9 +327,6 @@ func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, cont
 			attrs["tags"] = strings.Join(tags, ", ")
 			display = tags[0]
 		}
-		if names := uniqueSorted(containerNames, maxDockerNames); len(names) > 0 {
-			attrs["containers"] = strings.Join(names, ", ")
-		}
 		// A public Docker Hub image: lets Veztor's server ask Docker Hub whether this exact image is there and
 		// whether its tag has moved on. Only the three values below leave the machine, and only for Docker Hub.
 		if h := hubReference(img.RepoDigests, img.RepoTags); h.digest != "" {
@@ -337,6 +334,11 @@ func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, cont
 			if h.tag != "" {
 				attrs["hub_tag"] = h.tag
 			}
+		}
+	}
+	if sendContainers {
+		if names := uniqueSorted(containerNames, maxDockerNames); len(names) > 0 {
+			attrs["containers"] = strings.Join(names, ", ")
 		}
 	}
 	asset := &inventory.Asset{

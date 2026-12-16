@@ -48,7 +48,9 @@ func (a *Agent) Beat(ctx context.Context) error {
 	if a.lastSent == nil {
 		a.lastSent = map[string]string{}
 	}
-	col := collector.Collect(ctx, a.Cfg)
+	cfg := a.Cfg
+	cfg.Scan.ContainerNames = a.State.ContainerNames
+	col := collector.Collect(ctx, cfg)
 	hb, current := NewHeartbeat(a.Cfg, a.Version, col, a.lastSent)
 
 	send := func() (*transport.HeartbeatResponse, error) {
@@ -67,6 +69,8 @@ func (a *Agent) Beat(ctx context.Context) error {
 		return err
 	}
 	a.lastSent = current
+	// Used from the next collection on: this one was made with the previous answer.
+	a.State.ContainerNames = resp.Config.ContainerNames
 	if err := identity.Save(a.Cfg.StateDir, a.State); err != nil {
 		a.Log.Warn("could not persist heartbeat counter", "error", err)
 	}

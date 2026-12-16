@@ -226,6 +226,8 @@ type HeartbeatResponse struct {
 	OK     bool `json:"ok"`
 	Config struct {
 		HeartbeatIntervalSeconds int `json:"heartbeat_interval_seconds"`
+		// Absent from older servers, which therefore never receive container names.
+		ContainerNames bool `json:"container_names"`
 	} `json:"config"`
 	RotateCredentials bool `json:"rotate_credentials"`
 	// NeedInventory lists the asset keys whose snapshot the server wants (data, not a command).
