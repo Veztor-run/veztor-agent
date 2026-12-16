@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -329,6 +330,14 @@ func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, cont
 		if names := uniqueSorted(containerNames, maxDockerNames); len(names) > 0 {
 			attrs["containers"] = strings.Join(names, ", ")
 		}
+		// A public Docker Hub image: lets Veztor's server ask Docker Hub whether this exact image is there and
+		// whether its tag has moved on. Only the three values below leave the machine, and only for Docker Hub.
+		if h := hubReference(img.RepoDigests, img.RepoTags); h.digest != "" {
+			attrs["hub_repo"], attrs["hub_digest"] = h.repo, h.digest
+			if h.tag != "" {
+				attrs["hub_tag"] = h.tag
+			}
+		}
 	}
 	asset := &inventory.Asset{
 		Kind:        inventory.KindContainer,
@@ -396,4 +405,64 @@ func uniqueSorted(in []string, max int) []string {
 		out = out[:max]
 	}
 	return out
+}
+
+var (
+	hubComponent = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
+	hubDigest    = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	hubTag       = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+)
+
+type hubRef struct{ repo, digest, tag string }
+
+// hubRepo turns an image name into its Docker Hub repository ("postgres" -> "library/postgres"), or reports that
+// the name belongs to another registry (ghcr.io/..., registry.example.com:5000/..., localhost/...).
+func hubRepo(name string) (string, bool) {
+	for _, host := range []string{"docker.io/", "index.docker.io/", "registry-1.docker.io/"} {
+		name = strings.TrimPrefix(name, host)
+	}
+	parts := strings.Split(name, "/")
+	if len(parts) == 1 {
+		parts = []string{"library", parts[0]}
+	}
+	if len(parts) != 2 {
+		return "", false
+	}
+	for _, p := range parts {
+		// A first component with a dot or a colon (or "localhost") is a registry host, not a Docker Hub user.
+		if !hubComponent.MatchString(p) || p == "localhost" {
+			return "", false
+		}
+	}
+	return parts[0] + "/" + parts[1], true
+}
+
+// hubReference finds the image's Docker Hub repository, registry digest and a tag of the same repository. It returns
+// the zero value for images from any other registry, and for images that were only ever built here.
+func hubReference(digests, tags []string) hubRef {
+	sorted := append([]string(nil), digests...)
+	sort.Strings(sorted)
+	for _, d := range sorted {
+		name, dig, ok := strings.Cut(d, "@")
+		if !ok || !hubDigest.MatchString(dig) {
+			continue
+		}
+		repo, ok := hubRepo(name)
+		if !ok {
+			continue
+		}
+		ref := hubRef{repo: repo, digest: dig}
+		for _, t := range uniqueSorted(tags, maxDockerTags*4) {
+			i := strings.LastIndex(t, ":")
+			if i < 0 || strings.Contains(t[i:], "/") {
+				continue
+			}
+			if r, ok := hubRepo(t[:i]); ok && r == repo && hubTag.MatchString(t[i+1:]) {
+				ref.tag = t[i+1:]
+				break
+			}
+		}
+		return ref
+	}
+	return hubRef{}
 }

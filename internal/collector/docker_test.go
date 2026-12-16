@@ -36,7 +36,8 @@ type fakeDocker struct {
 	methods    map[string]bool
 	containers []map[string]any
 	images     map[string]fakeImage
-	failList   int // HTTP status to return for the container list (0 = ok)
+	hubName    string // when set, RepoDigests are "<hubName>@sha256:dddd…" (a Docker Hub image)
+	failList   int    // HTTP status to return for the container list (0 = ok)
 	archiveHit int
 }
 
@@ -85,6 +86,9 @@ func startDocker(t *testing.T, fd *fakeDocker) {
 			}
 			// Like the real API, the response carries secrets (Config.Env) the collector must ignore.
 			digests := []string{"repo@sha256:dead"}
+			if fd.hubName != "" {
+				digests = []string{fd.hubName + "@sha256:" + strings.Repeat("d", 64)}
+			}
 			if img.local {
 				digests = nil
 			}
@@ -426,6 +430,63 @@ func TestDockerMarksImagesBuiltOnThisMachine(t *testing.T) {
 	for _, a := range col.Assets {
 		if a.Kind == inventory.KindContainer && a.Attrs["source"] != "local" {
 			t.Fatalf("a locally built image must be marked local: %+v", a.Attrs)
+		}
+	}
+}
+
+func TestHubReference(t *testing.T) {
+	d := "sha256:" + strings.Repeat("a", 64)
+	cases := []struct {
+		name         string
+		digests, tag []string
+		want         hubRef
+	}{
+		{"official image", []string{"postgres@" + d}, []string{"postgres:16"}, hubRef{"library/postgres", d, "16"}},
+		{"user image", []string{"shop/web@" + d}, []string{"shop/web:1.4", "shop/web:latest"}, hubRef{"shop/web", d, "1.4"}},
+		{"explicit docker.io", []string{"docker.io/library/redis@" + d}, []string{"redis:7"}, hubRef{"library/redis", d, "7"}},
+		{"digest only, no tag", []string{"nginx@" + d}, nil, hubRef{"library/nginx", d, ""}},
+		{"tag of another repo is ignored", []string{"nginx@" + d}, []string{"other/thing:1"}, hubRef{"library/nginx", d, ""}},
+		{"other registry", []string{"ghcr.io/acme/web@" + d}, []string{"ghcr.io/acme/web:1"}, hubRef{}},
+		{"private registry with port", []string{"registry.local:5000/web@" + d}, nil, hubRef{}},
+		{"localhost", []string{"localhost/web@" + d}, nil, hubRef{}},
+		{"too many path parts", []string{"a/b/c@" + d}, nil, hubRef{}},
+		{"built here: no digests", nil, []string{"myapp:latest"}, hubRef{}},
+		{"malformed digest", []string{"nginx@sha256:zz"}, nil, hubRef{}},
+		{"uppercase is not a Docker Hub name", []string{"Nginx@" + d}, nil, hubRef{}},
+	}
+	for _, c := range cases {
+		if got := hubReference(c.digests, c.tag); got != c.want {
+			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestDockerSendsHubReferenceOnlyWithNames(t *testing.T) {
+	fixture(t)
+	fd := &fakeDocker{
+		containers: []map[string]any{ctr("c1", "sha256:aaa", "db", "running")},
+		images:     map[string]fakeImage{"sha256:aaa": debianImage("sha256:aaa", "postgres:16")},
+		hubName:    "postgres",
+	}
+	startDocker(t, fd)
+	col := Collect(context.Background(), dockerCfg())
+	var a map[string]string
+	for _, as := range col.Assets {
+		if as.Kind == inventory.KindContainer {
+			a = as.Attrs
+		}
+	}
+	if a["hub_repo"] != "library/postgres" || a["hub_tag"] != "16" || a["hub_digest"] != "sha256:"+strings.Repeat("d", 64) {
+		t.Fatalf("hub attrs: %+v", a)
+	}
+	off := false
+	cfg := dockerCfg()
+	cfg.Scan.DockerNames = &off
+	for _, as := range Collect(context.Background(), cfg).Assets {
+		for k := range as.Attrs {
+			if strings.HasPrefix(k, "hub_") {
+				t.Fatalf("%s sent with docker_names: false", k)
+			}
 		}
 	}
 }
