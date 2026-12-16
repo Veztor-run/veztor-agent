@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -28,7 +27,7 @@ import (
 //     out of a container's filesystem (the OS release and package database);
 //   - it decodes only the few fields it needs, so container names, environment variables, labels, mounts
 //     and commands (where secrets tend to live) are never kept, even though the API returns them;
-//   - image tags and registry digests are not sent either, since they can name private registries
+//   - image names, tags and registry digests are not sent either, since they can name private registries
 //     and internal projects; an image is shown by its short id and operating system;
 //   - it never starts, stops, execs into or modifies anything.
 //
@@ -103,10 +102,9 @@ type dockerImage struct {
 	ID           string `json:"Id"`
 	Architecture string `json:"Architecture"`
 	Os           string `json:"Os"`
-	// RepoTags are the names the image is known by here (shop/web:1.4). RepoDigests exist only for images that were
-	// pulled from or pushed to a registry, so an image without any was built on this machine.
-	RepoTags    []string `json:"RepoTags"`
-	RepoDigests []string `json:"RepoDigests"`
+	// RepoDigests exist only for images that were pulled from or pushed to a registry, so an image without any was
+	// built on this machine. Only their presence is used: image names and tags are not decoded or sent.
+	RepoDigests []json.RawMessage `json:"RepoDigests"`
 }
 
 // readFile returns one regular file from a container's filesystem. A symlink (for example
@@ -237,7 +235,7 @@ func collectDocker(ctx context.Context, cfg config.Config, machineID string) doc
 	}
 	for _, g := range order {
 		key := inventory.ImageKey(machineID, g.imageID)
-		asset, supported, err := collectImage(ctx, c, machineID, g.imageID, g.rep, g.names, cfg.Scan.SendDockerNames(), cfg.Scan.SendContainerNames())
+		asset, supported, err := collectImage(ctx, c, machineID, g.imageID, g.rep, g.names, cfg.Scan.SendContainerNames())
 		if err != nil {
 			failed++
 			if firstErr == "" {
@@ -288,7 +286,7 @@ func countRunning(cs []dockerContainer) int {
 
 // collectImage builds the asset for one image. `supported` is false when the image is not Debian or
 // Ubuntu based (it is still recorded, with no components, so it shows up and can be matched later).
-func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, container string, containerNames []string, sendNames, sendContainers bool) (*inventory.Asset, bool, error) {
+func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, container string, containerNames []string, sendContainers bool) (*inventory.Asset, bool, error) {
 	var img dockerImage
 	if err := c.getJSON(ctx, "/images/"+url.PathEscape(imageID)+"/json", nil, &img); err != nil {
 		return nil, false, fmt.Errorf("image %s: %w", shortImageID(imageID), err)
@@ -316,26 +314,13 @@ func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, cont
 	if attrs["image_id"] == "" {
 		attrs["image_id"] = imageID
 	}
-	// Registry or local: the only thing the digests are used for; the digests themselves are never kept.
+	// Registry or local: the only thing the digests are used for.
 	attrs["source"] = "local"
 	if len(img.RepoDigests) > 0 {
 		attrs["source"] = "registry"
 	}
+	// An image is known by its id only: its names can reveal private registries, customers and projects.
 	display := "image " + shortImageID(imageID) // matches the IMAGE ID column of `docker images`
-	if sendNames {
-		if tags := usableTags(img.RepoTags); len(tags) > 0 {
-			attrs["tags"] = strings.Join(tags, ", ")
-			display = tags[0]
-		}
-		// A public Docker Hub image: lets Veztor's server ask Docker Hub whether this exact image is there and
-		// whether its tag has moved on. Only the three values below leave the machine, and only for Docker Hub.
-		if h := hubReference(img.RepoDigests, img.RepoTags); h.digest != "" {
-			attrs["hub_repo"], attrs["hub_digest"] = h.repo, h.digest
-			if h.tag != "" {
-				attrs["hub_tag"] = h.tag
-			}
-		}
-	}
 	if sendContainers {
 		if names := uniqueSorted(containerNames, maxDockerNames); len(names) > 0 {
 			attrs["containers"] = strings.Join(names, ", ")
@@ -376,20 +361,8 @@ func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, cont
 }
 
 const (
-	maxDockerTags  = 5
 	maxDockerNames = 10
 )
-
-// usableTags are an image's tags without the "<none>" placeholders Docker uses for untagged images.
-func usableTags(tags []string) []string {
-	var out []string
-	for _, t := range tags {
-		if t != "" && !strings.HasPrefix(t, "<none>") {
-			out = append(out, t)
-		}
-	}
-	return uniqueSorted(out, maxDockerTags)
-}
 
 // uniqueSorted returns at most max distinct values in a stable order, so the inventory hash does not change
 // when Docker lists the same names in a different order.
@@ -407,64 +380,4 @@ func uniqueSorted(in []string, max int) []string {
 		out = out[:max]
 	}
 	return out
-}
-
-var (
-	hubComponent = regexp.MustCompile(`^[a-z0-9]+(?:[._-][a-z0-9]+)*$`)
-	hubDigest    = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	hubTag       = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
-)
-
-type hubRef struct{ repo, digest, tag string }
-
-// hubRepo turns an image name into its Docker Hub repository ("postgres" -> "library/postgres"), or reports that
-// the name belongs to another registry (ghcr.io/..., registry.example.com:5000/..., localhost/...).
-func hubRepo(name string) (string, bool) {
-	for _, host := range []string{"docker.io/", "index.docker.io/", "registry-1.docker.io/"} {
-		name = strings.TrimPrefix(name, host)
-	}
-	parts := strings.Split(name, "/")
-	if len(parts) == 1 {
-		parts = []string{"library", parts[0]}
-	}
-	if len(parts) != 2 {
-		return "", false
-	}
-	for _, p := range parts {
-		// A first component with a dot or a colon (or "localhost") is a registry host, not a Docker Hub user.
-		if !hubComponent.MatchString(p) || p == "localhost" {
-			return "", false
-		}
-	}
-	return parts[0] + "/" + parts[1], true
-}
-
-// hubReference finds the image's Docker Hub repository, registry digest and a tag of the same repository. It returns
-// the zero value for images from any other registry, and for images that were only ever built here.
-func hubReference(digests, tags []string) hubRef {
-	sorted := append([]string(nil), digests...)
-	sort.Strings(sorted)
-	for _, d := range sorted {
-		name, dig, ok := strings.Cut(d, "@")
-		if !ok || !hubDigest.MatchString(dig) {
-			continue
-		}
-		repo, ok := hubRepo(name)
-		if !ok {
-			continue
-		}
-		ref := hubRef{repo: repo, digest: dig}
-		for _, t := range uniqueSorted(tags, maxDockerTags*4) {
-			i := strings.LastIndex(t, ":")
-			if i < 0 || strings.Contains(t[i:], "/") {
-				continue
-			}
-			if r, ok := hubRepo(t[:i]); ok && r == repo && hubTag.MatchString(t[i+1:]) {
-				ref.tag = t[i+1:]
-				break
-			}
-		}
-		return ref
-	}
-	return hubRef{}
 }

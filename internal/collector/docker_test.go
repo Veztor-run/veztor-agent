@@ -191,14 +191,15 @@ func TestDockerInventoriesImagesOfRunningContainers(t *testing.T) {
 	if a["os_id"] != "debian" || a["os_version_id"] != "12" || a["os_codename"] != "bookworm" || a["package_manager"] != "dpkg" || a["runtime"] != "docker" || a["image_id"] != "sha256:aaa" {
 		t.Fatalf("attrs: %+v", a)
 	}
-	// Tags and container names are sent so people can recognise the image; the registry digest is only used to tell
-	// a downloaded image from a built one and is never kept.
-	if a["tags"] != "shop/web:1.4" || a["containers"] != "web-1, web-2" || a["source"] != "registry" || img.DisplayName != "shop/web:1.4" {
-		t.Fatalf("names: %+v display=%q", a, img.DisplayName)
+	// Container names are sent once allowed. The image is known by its id: its names and digest stay here.
+	if a["containers"] != "web-1, web-2" || a["source"] != "registry" || img.DisplayName != "image aaa" {
+		t.Fatalf("identity: %+v display=%q", a, img.DisplayName)
 	}
 	sent, _ := json.Marshal([]any{col.Assets, col.Results})
-	if strings.Contains(string(sent), "repo@sha256") {
-		t.Fatalf("registry digest leaked: %s", sent)
+	for _, private := range []string{"shop/web", "repo@sha256"} {
+		if strings.Contains(string(sent), private) {
+			t.Fatalf("%q sent: %s", private, sent)
+		}
 	}
 	if r := find(col.Results, "Docker"); r.Status.Status != StatusOK || !strings.Contains(r.Status.Detail, "1 image from 2 running containers") {
 		t.Fatalf("status: %+v", r)
@@ -393,7 +394,7 @@ func TestDockerRejectsHostileArchives(t *testing.T) {
 	}
 }
 
-func TestDockerNamesCanBeTurnedOffAndLocalBuildsAreRecognised(t *testing.T) {
+func TestDockerNamesFalseRefusesContainerNames(t *testing.T) {
 	fixture(t)
 	fd := &fakeDocker{
 		containers: []map[string]any{ctr("c1", "sha256:aaa", "web-1", "running")},
@@ -404,24 +405,26 @@ func TestDockerNamesCanBeTurnedOffAndLocalBuildsAreRecognised(t *testing.T) {
 	cfg := dockerCfg()
 	cfg.Scan.DockerNames = &off
 	cfg.Scan.ContainerNames = true // refusing on the server wins over allowing in Veztor
-	col := Collect(context.Background(), cfg)
-	sent, _ := json.Marshal(col)
-	for _, private := range []string{"web-1", "shop/web", "repo@sha256"} {
-		if strings.Contains(string(sent), private) {
-			t.Fatalf("%q sent with docker_names: false: %s", private, sent)
-		}
-	}
-	for _, a := range col.Assets {
-		if a.Kind == inventory.KindContainer && (a.DisplayName != "image aaa" || a.Attrs["source"] != "registry") {
-			t.Fatalf("identity without names: %q %+v", a.DisplayName, a.Attrs)
-		}
+	if sent, _ := json.Marshal(Collect(context.Background(), cfg)); strings.Contains(string(sent), "web-1") {
+		t.Fatalf("container name sent with docker_names: false: %s", sent)
 	}
 }
 
-func TestUsableTagsAndOrdering(t *testing.T) {
-	got := usableTags([]string{"b:1", "<none>:<none>", "a:1", "b:1"})
-	if len(got) != 2 || got[0] != "a:1" || got[1] != "b:1" {
-		t.Fatalf("tags: %v", got)
+func TestDockerNeverSendsImageNames(t *testing.T) {
+	fixture(t)
+	fd := &fakeDocker{
+		containers: []map[string]any{ctr("c1", "sha256:aaa", "db", "running")},
+		images:     map[string]fakeImage{"sha256:aaa": debianImage("sha256:aaa", "registry.acme.internal/clientx/api:prod")},
+		hubName:    "acme/clientx-db",
+	}
+	startDocker(t, fd)
+	cfg := dockerCfg()
+	cfg.Scan.ContainerNames = true
+	sent, _ := json.Marshal(Collect(context.Background(), cfg))
+	for _, private := range []string{"acme", "clientx", ":prod", "\"tags\"", "hub_"} {
+		if strings.Contains(string(sent), private) {
+			t.Fatalf("%q sent: %s", private, sent)
+		}
 	}
 }
 
@@ -438,64 +441,6 @@ func TestDockerMarksImagesBuiltOnThisMachine(t *testing.T) {
 	for _, a := range col.Assets {
 		if a.Kind == inventory.KindContainer && a.Attrs["source"] != "local" {
 			t.Fatalf("a locally built image must be marked local: %+v", a.Attrs)
-		}
-	}
-}
-
-func TestHubReference(t *testing.T) {
-	d := "sha256:" + strings.Repeat("a", 64)
-	cases := []struct {
-		name         string
-		digests, tag []string
-		want         hubRef
-	}{
-		{"official image", []string{"postgres@" + d}, []string{"postgres:16"}, hubRef{"library/postgres", d, "16"}},
-		{"user image", []string{"shop/web@" + d}, []string{"shop/web:1.4", "shop/web:latest"}, hubRef{"shop/web", d, "1.4"}},
-		{"explicit docker.io", []string{"docker.io/library/redis@" + d}, []string{"redis:7"}, hubRef{"library/redis", d, "7"}},
-		{"digest only, no tag", []string{"nginx@" + d}, nil, hubRef{"library/nginx", d, ""}},
-		{"tag of another repo is ignored", []string{"nginx@" + d}, []string{"other/thing:1"}, hubRef{"library/nginx", d, ""}},
-		{"other registry", []string{"ghcr.io/acme/web@" + d}, []string{"ghcr.io/acme/web:1"}, hubRef{}},
-		{"private registry with port", []string{"registry.local:5000/web@" + d}, nil, hubRef{}},
-		{"localhost", []string{"localhost/web@" + d}, nil, hubRef{}},
-		{"too many path parts", []string{"a/b/c@" + d}, nil, hubRef{}},
-		{"built here: no digests", nil, []string{"myapp:latest"}, hubRef{}},
-		{"malformed digest", []string{"nginx@sha256:zz"}, nil, hubRef{}},
-		{"uppercase is not a Docker Hub name", []string{"Nginx@" + d}, nil, hubRef{}},
-	}
-	for _, c := range cases {
-		if got := hubReference(c.digests, c.tag); got != c.want {
-			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
-		}
-	}
-}
-
-func TestDockerSendsHubReferenceOnlyWithNames(t *testing.T) {
-	fixture(t)
-	fd := &fakeDocker{
-		containers: []map[string]any{ctr("c1", "sha256:aaa", "db", "running")},
-		images:     map[string]fakeImage{"sha256:aaa": debianImage("sha256:aaa", "postgres:16")},
-		hubName:    "postgres",
-	}
-	startDocker(t, fd)
-	col := Collect(context.Background(), dockerCfg())
-	var a map[string]string
-	for _, as := range col.Assets {
-		if as.Kind == inventory.KindContainer {
-			a = as.Attrs
-		}
-	}
-	if a["hub_repo"] != "library/postgres" || a["hub_tag"] != "16" || a["hub_digest"] != "sha256:"+strings.Repeat("d", 64) {
-		t.Fatalf("hub attrs: %+v", a)
-	}
-	off := false
-	cfg := dockerCfg()
-	cfg.Scan.DockerNames = &off
-	cfg.Scan.ContainerNames = true // refusing on the server wins over allowing in Veztor
-	for _, as := range Collect(context.Background(), cfg).Assets {
-		for k := range as.Attrs {
-			if strings.HasPrefix(k, "hub_") {
-				t.Fatalf("%s sent with docker_names: false", k)
-			}
 		}
 	}
 }
