@@ -29,10 +29,17 @@ type Project struct {
 }
 
 type Scan struct {
-	System   bool      `yaml:"system"`
-	Docker   bool      `yaml:"docker"`
-	Projects []Project `yaml:"projects"`
+	System bool `yaml:"system"`
+	Docker bool `yaml:"docker"`
+	// DockerNames sends image tags and the names of the containers that use them, so people recognise their
+	// images in Veztor. On unless set to false. The image's id, and whether it came from a registry or was built
+	// here, are sent either way.
+	DockerNames *bool     `yaml:"docker_names"`
+	Projects    []Project `yaml:"projects"`
 }
+
+// SendDockerNames reports whether image tags and container names may be sent (the default).
+func (s Scan) SendDockerNames() bool { return s.DockerNames == nil || *s.DockerNames }
 
 type Config struct {
 	ServerURL string `yaml:"server_url"`

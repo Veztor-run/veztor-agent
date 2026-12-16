@@ -26,6 +26,7 @@ type fakeImage struct {
 	osID      string
 	files     map[string]string // path -> contents; "->target" values are symlinks
 	secretEnv string
+	local     bool // built on this machine: the Engine reports no RepoDigests
 }
 
 type fakeDocker struct {
@@ -83,8 +84,12 @@ func startDocker(t *testing.T, fd *fakeDocker) {
 				return
 			}
 			// Like the real API, the response carries secrets (Config.Env) the collector must ignore.
+			digests := []string{"repo@sha256:dead"}
+			if img.local {
+				digests = nil
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"Id": img.id, "RepoTags": img.tags, "RepoDigests": []string{"repo@sha256:dead"}, "Architecture": "amd64", "Os": "linux",
+				"Id": img.id, "RepoTags": img.tags, "RepoDigests": digests, "Architecture": "amd64", "Os": "linux",
 				"Config": map[string]any{"Env": []string{"DB_PASSWORD=" + img.secretEnv}},
 			})
 		case strings.HasPrefix(r.URL.Path, "/containers/") && strings.HasSuffix(r.URL.Path, "/archive"):
@@ -160,7 +165,7 @@ func TestDockerInventoriesImagesOfRunningContainers(t *testing.T) {
 	if img == nil {
 		t.Fatalf("no image asset: %+v", col.Results)
 	}
-	if img.StableKey != inventory.ImageKey("abc123", "sha256:aaa") || img.DisplayName != "image aaa" {
+	if img.StableKey != inventory.ImageKey("abc123", "sha256:aaa") {
 		t.Fatalf("identity: %+v", img)
 	}
 	if len(img.Components) != 2 || img.Components[0].Name != "bash" && img.Components[1].Name != "bash" {
@@ -175,12 +180,14 @@ func TestDockerInventoriesImagesOfRunningContainers(t *testing.T) {
 	if a["os_id"] != "debian" || a["os_version_id"] != "12" || a["os_codename"] != "bookworm" || a["package_manager"] != "dpkg" || a["runtime"] != "docker" || a["image_id"] != "sha256:aaa" {
 		t.Fatalf("attrs: %+v", a)
 	}
-	// Container names, tags and registry digests can name private projects and registries; none is sent.
+	// Tags and container names are sent so people can recognise the image; the registry digest is only used to tell
+	// a downloaded image from a built one and is never kept.
+	if a["tags"] != "shop/web:1.4" || a["containers"] != "web-1, web-2" || a["source"] != "registry" || img.DisplayName != "shop/web:1.4" {
+		t.Fatalf("names: %+v display=%q", a, img.DisplayName)
+	}
 	sent, _ := json.Marshal([]any{col.Assets, col.Results})
-	for _, private := range []string{"web-1", "shop/web", "repo@sha256"} {
-		if strings.Contains(string(sent), private) {
-			t.Fatalf("%q leaked: %s", private, sent)
-		}
+	if strings.Contains(string(sent), "repo@sha256") {
+		t.Fatalf("registry digest leaked: %s", sent)
 	}
 	if r := find(col.Results, "Docker"); r.Status.Status != StatusOK || !strings.Contains(r.Status.Detail, "1 image from 2 running containers") {
 		t.Fatalf("status: %+v", r)
@@ -372,5 +379,53 @@ func TestDockerRejectsHostileArchives(t *testing.T) {
 	}
 	if _, _, err := firstFileFromTar(bytes.NewReader([]byte("not a tar")), "status"); err == nil {
 		t.Fatal("garbage must be refused")
+	}
+}
+
+func TestDockerNamesCanBeTurnedOffAndLocalBuildsAreRecognised(t *testing.T) {
+	fixture(t)
+	fd := &fakeDocker{
+		containers: []map[string]any{ctr("c1", "sha256:aaa", "web-1", "running")},
+		images:     map[string]fakeImage{"sha256:aaa": debianImage("sha256:aaa", "shop/web:1.4")},
+	}
+	startDocker(t, fd)
+	off := false
+	cfg := dockerCfg()
+	cfg.Scan.DockerNames = &off
+	col := Collect(context.Background(), cfg)
+	sent, _ := json.Marshal(col)
+	for _, private := range []string{"web-1", "shop/web", "repo@sha256"} {
+		if strings.Contains(string(sent), private) {
+			t.Fatalf("%q sent with docker_names: false: %s", private, sent)
+		}
+	}
+	for _, a := range col.Assets {
+		if a.Kind == inventory.KindContainer && (a.DisplayName != "image aaa" || a.Attrs["source"] != "registry") {
+			t.Fatalf("identity without names: %q %+v", a.DisplayName, a.Attrs)
+		}
+	}
+}
+
+func TestUsableTagsAndOrdering(t *testing.T) {
+	got := usableTags([]string{"b:1", "<none>:<none>", "a:1", "b:1"})
+	if len(got) != 2 || got[0] != "a:1" || got[1] != "b:1" {
+		t.Fatalf("tags: %v", got)
+	}
+}
+
+func TestDockerMarksImagesBuiltOnThisMachine(t *testing.T) {
+	fixture(t)
+	built := debianImage("sha256:aaa", "myapp-web:latest")
+	built.local = true
+	fd := &fakeDocker{
+		containers: []map[string]any{ctr("c1", "sha256:aaa", "myapp-web-1", "running")},
+		images:     map[string]fakeImage{"sha256:aaa": built},
+	}
+	startDocker(t, fd)
+	col := Collect(context.Background(), dockerCfg())
+	for _, a := range col.Assets {
+		if a.Kind == inventory.KindContainer && a.Attrs["source"] != "local" {
+			t.Fatalf("a locally built image must be marked local: %+v", a.Attrs)
+		}
 	}
 }

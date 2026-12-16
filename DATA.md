@@ -25,7 +25,9 @@ connection.
 
 With `docker: true` only, it also makes read-only `GET` requests to the Docker socket: it lists running containers,
 inspects their images, and reads `/etc/os-release`, `/usr/lib/os-release` and `/var/lib/dpkg/status` from inside each
-image. Of the Docker API responses it keeps only the container id, image id, state, architecture and OS.
+image. Of the Docker API responses it keeps only the container id and names, image id, image tags, state, architecture and OS, and
+whether the image came from a registry (it has a registry digest) or was built on this machine. The digest itself is not kept.
+Set `scan.docker_names: false` to keep tags and container names on the machine.
 
 It reads nothing else: no source code, no other files, no environment variables, no shell history, no process list, no
 network configuration, no user accounts.
@@ -62,10 +64,10 @@ All requests go to the `server_url` you configured, over HTTPS (plain HTTP only 
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `collected_at`                       | when it was collected                                                                                                                                                    |
 | `kind`, `stable_key`, `content_hash` | as above                                                                                                                                                                 |
-| `display_name`                       | the server's `name`, the project's `name` (default `npm project 1`), or `image` plus the 12-character image id                                                           |
+| `display_name`                       | the server's `name`, the project's `name` (default `npm project 1`), or the image's first tag (`image` plus the 12-character image id with `docker_names: false`)                                                         |
 | `attrs` (server)                     | OS name, id, version and codename, CPU architecture, `package_manager: dpkg`                                                                                             |
 | `attrs` (project)                    | `type`, `lockfile` (`package-lock.json` or `composer.lock`), `ecosystem`                                                                                                 |
-| `attrs` (image)                      | `runtime: docker`, the image id, CPU architecture, OS fields, package manager, and a note when the image has no package list                                             |
+| `attrs` (image)                      | `runtime: docker`, the image id, CPU architecture, OS fields, package manager, `source` (`registry` or `local`), a note when the image has no package list, and, unless `docker_names: false`, `tags` and `containers` (up to 5 tags and 10 container names)                                             |
 | `components`                         | per package: ecosystem, name, version, and where relevant the Debian source package and version, architecture, and whether an npm/Composer dependency is `prod` or `dev` |
 
 Snapshots are gzip-compressed on the wire.
@@ -81,7 +83,7 @@ named packages), and sends nothing back: Veztor learns of the result from the ne
 ## What it never sends
 
 Your hostname, machine id, folder paths, user names, file contents (other than the package lists above), environment
-variables, secrets, container names, labels, mounts or commands, image tags, or registry addresses.
+variables, secrets, labels, mounts or commands, registry digests, or (with `docker_names: false`) container names and image tags. Image tags are sent as Docker shows them, so a tag that includes a private registry's address is sent with it.
 
 ### About the stable ids
 

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"sort"
 	"strings"
 	"time"
 
@@ -91,15 +92,20 @@ func (c *dockerClient) getJSON(ctx context.Context, p string, q url.Values, v an
 
 // Only these fields are decoded; everything else in the responses is ignored.
 type dockerContainer struct {
-	ID      string `json:"Id"`
-	ImageID string `json:"ImageID"`
-	State   string `json:"State"`
+	ID      string   `json:"Id"`
+	ImageID string   `json:"ImageID"`
+	State   string   `json:"State"`
+	Names   []string `json:"Names"`
 }
 
 type dockerImage struct {
 	ID           string `json:"Id"`
 	Architecture string `json:"Architecture"`
 	Os           string `json:"Os"`
+	// RepoTags are the names the image is known by here (shop/web:1.4). RepoDigests exist only for images that were
+	// pulled from or pushed to a registry, so an image without any was built on this machine.
+	RepoTags    []string `json:"RepoTags"`
+	RepoDigests []string `json:"RepoDigests"`
 }
 
 // readFile returns one regular file from a container's filesystem. A symlink (for example
@@ -201,6 +207,7 @@ func collectDocker(ctx context.Context, cfg config.Config, machineID string) doc
 	type group struct {
 		imageID string
 		rep     string
+		names   []string // names of the running containers that use the image
 	}
 	var order []*group
 	byImage := map[string]*group{}
@@ -212,6 +219,9 @@ func collectDocker(ctx context.Context, cfg config.Config, machineID string) doc
 			g := &group{imageID: ct.ImageID, rep: ct.ID}
 			byImage[ct.ImageID] = g
 			order = append(order, g)
+		}
+		for _, n := range ct.Names {
+			byImage[ct.ImageID].names = append(byImage[ct.ImageID].names, strings.TrimPrefix(n, "/"))
 		}
 	}
 
@@ -226,7 +236,7 @@ func collectDocker(ctx context.Context, cfg config.Config, machineID string) doc
 	}
 	for _, g := range order {
 		key := inventory.ImageKey(machineID, g.imageID)
-		asset, supported, err := collectImage(ctx, c, machineID, g.imageID, g.rep)
+		asset, supported, err := collectImage(ctx, c, machineID, g.imageID, g.rep, g.names, cfg.Scan.SendDockerNames())
 		if err != nil {
 			failed++
 			if firstErr == "" {
@@ -277,7 +287,7 @@ func countRunning(cs []dockerContainer) int {
 
 // collectImage builds the asset for one image. `supported` is false when the image is not Debian or
 // Ubuntu based (it is still recorded, with no components, so it shows up and can be matched later).
-func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, container string) (*inventory.Asset, bool, error) {
+func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, container string, containerNames []string, sendNames bool) (*inventory.Asset, bool, error) {
 	var img dockerImage
 	if err := c.getJSON(ctx, "/images/"+url.PathEscape(imageID)+"/json", nil, &img); err != nil {
 		return nil, false, fmt.Errorf("image %s: %w", shortImageID(imageID), err)
@@ -305,10 +315,25 @@ func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, cont
 	if attrs["image_id"] == "" {
 		attrs["image_id"] = imageID
 	}
+	// Registry or local: the only thing the digests are used for; the digests themselves are never kept.
+	attrs["source"] = "local"
+	if len(img.RepoDigests) > 0 {
+		attrs["source"] = "registry"
+	}
+	display := "image " + shortImageID(imageID) // matches the IMAGE ID column of `docker images`
+	if sendNames {
+		if tags := usableTags(img.RepoTags); len(tags) > 0 {
+			attrs["tags"] = strings.Join(tags, ", ")
+			display = tags[0]
+		}
+		if names := uniqueSorted(containerNames, maxDockerNames); len(names) > 0 {
+			attrs["containers"] = strings.Join(names, ", ")
+		}
+	}
 	asset := &inventory.Asset{
 		Kind:        inventory.KindContainer,
 		StableKey:   inventory.ImageKey(machineID, imageID),
-		DisplayName: "image " + shortImageID(imageID), // matches the IMAGE ID column of `docker images`
+		DisplayName: display,
 		Attrs:       attrs,
 	}
 
@@ -337,4 +362,38 @@ func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, cont
 	}
 	asset.Finalize()
 	return asset, supported, nil
+}
+
+const (
+	maxDockerTags  = 5
+	maxDockerNames = 10
+)
+
+// usableTags are an image's tags without the "<none>" placeholders Docker uses for untagged images.
+func usableTags(tags []string) []string {
+	var out []string
+	for _, t := range tags {
+		if t != "" && !strings.HasPrefix(t, "<none>") {
+			out = append(out, t)
+		}
+	}
+	return uniqueSorted(out, maxDockerTags)
+}
+
+// uniqueSorted returns at most max distinct values in a stable order, so the inventory hash does not change
+// when Docker lists the same names in a different order.
+func uniqueSorted(in []string, max int) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, v := range in {
+		if v != "" && !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	sort.Strings(out)
+	if len(out) > max {
+		out = out[:max]
+	}
+	return out
 }
