@@ -21,8 +21,6 @@ type State struct {
 	Secret     string `json:"secret"`
 	PrivateKey string `json:"private_key"` // base64 of the 64-byte Ed25519 private key
 	Seq        int64  `json:"seq"`
-	// ContainerNames is the last answer of the server about whether container names may be sent.
-	ContainerNames bool `json:"container_names,omitempty"`
 }
 
 var ErrNotEnrolled = errors.New("agent is not enrolled; run 'veztor-agent enroll' first")

@@ -159,13 +159,7 @@ func TestDockerInventoriesImagesOfRunningContainers(t *testing.T) {
 	}
 	startDocker(t, fd)
 
-	// Until Veztor says container names are allowed, none is sent.
-	if sent, _ := json.Marshal(Collect(context.Background(), dockerCfg()).Assets); strings.Contains(string(sent), "web-1") {
-		t.Fatalf("container name sent without being allowed: %s", sent)
-	}
-	cfg := dockerCfg()
-	cfg.Scan.ContainerNames = true
-	col := Collect(context.Background(), cfg)
+	col := Collect(context.Background(), dockerCfg())
 
 	var img *inventory.Asset
 	for _, a := range col.Assets {
@@ -191,12 +185,12 @@ func TestDockerInventoriesImagesOfRunningContainers(t *testing.T) {
 	if a["os_id"] != "debian" || a["os_version_id"] != "12" || a["os_codename"] != "bookworm" || a["package_manager"] != "dpkg" || a["runtime"] != "docker" || a["image_id"] != "sha256:aaa" {
 		t.Fatalf("attrs: %+v", a)
 	}
-	// Container names are sent once allowed. The image is known by its id: its names and digest stay here.
-	if a["containers"] != "web-1, web-2" || a["source"] != "registry" || img.DisplayName != "image aaa" {
+	// The image is known by its id: its names, its digest and its containers' names stay here.
+	if a["source"] != "registry" || img.DisplayName != "image aaa" {
 		t.Fatalf("identity: %+v display=%q", a, img.DisplayName)
 	}
 	sent, _ := json.Marshal([]any{col.Assets, col.Results})
-	for _, private := range []string{"shop/web", "repo@sha256"} {
+	for _, private := range []string{"shop/web", "repo@sha256", "web-1", "web-2"} {
 		if strings.Contains(string(sent), private) {
 			t.Fatalf("%q sent: %s", private, sent)
 		}
@@ -394,22 +388,6 @@ func TestDockerRejectsHostileArchives(t *testing.T) {
 	}
 }
 
-func TestDockerNamesFalseRefusesContainerNames(t *testing.T) {
-	fixture(t)
-	fd := &fakeDocker{
-		containers: []map[string]any{ctr("c1", "sha256:aaa", "web-1", "running")},
-		images:     map[string]fakeImage{"sha256:aaa": debianImage("sha256:aaa", "shop/web:1.4")},
-	}
-	startDocker(t, fd)
-	off := false
-	cfg := dockerCfg()
-	cfg.Scan.DockerNames = &off
-	cfg.Scan.ContainerNames = true // refusing on the server wins over allowing in Veztor
-	if sent, _ := json.Marshal(Collect(context.Background(), cfg)); strings.Contains(string(sent), "web-1") {
-		t.Fatalf("container name sent with docker_names: false: %s", sent)
-	}
-}
-
 func TestDockerNeverSendsImageNames(t *testing.T) {
 	fixture(t)
 	fd := &fakeDocker{
@@ -418,9 +396,7 @@ func TestDockerNeverSendsImageNames(t *testing.T) {
 		hubName:    "acme/clientx-db",
 	}
 	startDocker(t, fd)
-	cfg := dockerCfg()
-	cfg.Scan.ContainerNames = true
-	sent, _ := json.Marshal(Collect(context.Background(), cfg))
+	sent, _ := json.Marshal(Collect(context.Background(), dockerCfg()))
 	for _, private := range []string{"acme", "clientx", ":prod", "\"tags\"", "hub_"} {
 		if strings.Contains(string(sent), private) {
 			t.Fatalf("%q sent: %s", private, sent)

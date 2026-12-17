@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"path"
-	"sort"
 	"strings"
 	"time"
 
@@ -92,10 +91,9 @@ func (c *dockerClient) getJSON(ctx context.Context, p string, q url.Values, v an
 
 // Only these fields are decoded; everything else in the responses is ignored.
 type dockerContainer struct {
-	ID      string   `json:"Id"`
-	ImageID string   `json:"ImageID"`
-	State   string   `json:"State"`
-	Names   []string `json:"Names"`
+	ID      string `json:"Id"`
+	ImageID string `json:"ImageID"`
+	State   string `json:"State"`
 }
 
 type dockerImage struct {
@@ -206,7 +204,6 @@ func collectDocker(ctx context.Context, cfg config.Config, machineID string) doc
 	type group struct {
 		imageID string
 		rep     string
-		names   []string // names of the running containers that use the image
 	}
 	var order []*group
 	byImage := map[string]*group{}
@@ -218,9 +215,6 @@ func collectDocker(ctx context.Context, cfg config.Config, machineID string) doc
 			g := &group{imageID: ct.ImageID, rep: ct.ID}
 			byImage[ct.ImageID] = g
 			order = append(order, g)
-		}
-		for _, n := range ct.Names {
-			byImage[ct.ImageID].names = append(byImage[ct.ImageID].names, strings.TrimPrefix(n, "/"))
 		}
 	}
 
@@ -235,7 +229,7 @@ func collectDocker(ctx context.Context, cfg config.Config, machineID string) doc
 	}
 	for _, g := range order {
 		key := inventory.ImageKey(machineID, g.imageID)
-		asset, supported, err := collectImage(ctx, c, machineID, g.imageID, g.rep, g.names, cfg.Scan.SendContainerNames())
+		asset, supported, err := collectImage(ctx, c, machineID, g.imageID, g.rep)
 		if err != nil {
 			failed++
 			if firstErr == "" {
@@ -286,7 +280,7 @@ func countRunning(cs []dockerContainer) int {
 
 // collectImage builds the asset for one image. `supported` is false when the image is not Debian or
 // Ubuntu based (it is still recorded, with no components, so it shows up and can be matched later).
-func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, container string, containerNames []string, sendContainers bool) (*inventory.Asset, bool, error) {
+func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, container string) (*inventory.Asset, bool, error) {
 	var img dockerImage
 	if err := c.getJSON(ctx, "/images/"+url.PathEscape(imageID)+"/json", nil, &img); err != nil {
 		return nil, false, fmt.Errorf("image %s: %w", shortImageID(imageID), err)
@@ -321,11 +315,6 @@ func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, cont
 	}
 	// An image is known by its id only: its names can reveal private registries, customers and projects.
 	display := "image " + shortImageID(imageID) // matches the IMAGE ID column of `docker images`
-	if sendContainers {
-		if names := uniqueSorted(containerNames, maxDockerNames); len(names) > 0 {
-			attrs["containers"] = strings.Join(names, ", ")
-		}
-	}
 	asset := &inventory.Asset{
 		Kind:        inventory.KindContainer,
 		StableKey:   inventory.ImageKey(machineID, imageID),
@@ -358,26 +347,4 @@ func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, cont
 	}
 	asset.Finalize()
 	return asset, supported, nil
-}
-
-const (
-	maxDockerNames = 10
-)
-
-// uniqueSorted returns at most max distinct values in a stable order, so the inventory hash does not change
-// when Docker lists the same names in a different order.
-func uniqueSorted(in []string, max int) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, v := range in {
-		if v != "" && !seen[v] {
-			seen[v] = true
-			out = append(out, v)
-		}
-	}
-	sort.Strings(out)
-	if len(out) > max {
-		out = out[:max]
-	}
-	return out
 }

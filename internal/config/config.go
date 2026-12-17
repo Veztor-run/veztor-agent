@@ -29,20 +29,9 @@ type Project struct {
 }
 
 type Scan struct {
-	System bool `yaml:"system"`
-	Docker bool `yaml:"docker"`
-	// DockerNames set to false keeps container names on this machine, whatever Veztor allows. Image names and tags
-	// are never sent.
-	DockerNames *bool     `yaml:"docker_names"`
-	Projects    []Project `yaml:"projects"`
-	// ContainerNames is the organization's choice in Veztor, as the server last reported it: off until someone
-	// there turns it on. It is not a setting of this file.
-	ContainerNames bool `yaml:"-"`
-}
-
-// SendContainerNames reports whether container names may be sent: only when allowed in Veztor, and not refused here.
-func (s Scan) SendContainerNames() bool {
-	return s.ContainerNames && (s.DockerNames == nil || *s.DockerNames)
+	System   bool      `yaml:"system"`
+	Docker   bool      `yaml:"docker"`
+	Projects []Project `yaml:"projects"`
 }
 
 type Config struct {

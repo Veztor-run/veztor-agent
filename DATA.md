@@ -25,11 +25,9 @@ connection.
 
 With `docker: true` only, it also makes read-only `GET` requests to the Docker socket: it lists running containers,
 inspects their images, and reads `/etc/os-release`, `/usr/lib/os-release` and `/var/lib/dpkg/status` from inside each
-image. Of the Docker API responses it keeps only the container id and names, image id, state, architecture and OS, and
-whether the image came from a registry (it has a registry digest) or was built on this machine. Image names, tags and registry digests are never sent: they can reveal private registries,
-customers and projects.
-Names of running containers are sent only after an owner or admin allows it in Veztor (off by default). Set
-`scan.docker_names: false` to keep container names on the machine whatever Veztor says.
+image. Of the Docker API responses it keeps only the container id, image id, state, architecture and OS, and
+whether the image came from a registry (it has a registry digest) or was built on this machine. Container names, image names, tags and registry digests are never sent: they can reveal
+private registries, customers and projects.
 
 It reads nothing else: no source code, no other files, no environment variables, no shell history, no process list, no
 network configuration, no user accounts.
@@ -69,7 +67,7 @@ All requests go to the `server_url` you configured, over HTTPS (plain HTTP only 
 | `display_name`                       | the server's `name`, the project's `name` (default `npm project 1`), or `image` plus the 12-character image id                                                         |
 | `attrs` (server)                     | OS name, id, version and codename, CPU architecture, `package_manager: dpkg`                                                                                             |
 | `attrs` (project)                    | `type`, `lockfile` (`package-lock.json` or `composer.lock`), `ecosystem`                                                                                                 |
-| `attrs` (image)                      | `runtime: docker`, the image id, CPU architecture, OS fields, package manager, `source` (`registry` or `local`), a note when the image has no package list, and `containers` (up to 10 names) only if allowed in Veztor and not refused with `docker_names: false`                                             |
+| `attrs` (image)                      | `runtime: docker`, the image id, CPU architecture, OS fields, package manager, `source` (`registry` or `local`), and a note when the image has no package list                                             |
 | `components`                         | per package: ecosystem, name, version, and where relevant the Debian source package and version, architecture, and whether an npm/Composer dependency is `prod` or `dev` |
 
 Snapshots are gzip-compressed on the wire.
@@ -85,7 +83,7 @@ named packages), and sends nothing back: Veztor learns of the result from the ne
 ## What it never sends
 
 Your hostname, machine id, folder paths, user names, file contents (other than the package lists above), environment
-variables, secrets, labels, mounts or commands, image names, tags or registry digests, or container names unless you allow them in Veztor.
+variables, secrets, labels, mounts or commands, container names, image names, tags or registry digests.
 
 ### About the stable ids
 

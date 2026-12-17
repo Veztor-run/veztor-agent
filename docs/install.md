@@ -69,7 +69,6 @@ name: web-server # how this server appears in Veztor (default "server"); the hos
 scan:
   system: true # OS packages (default)
   docker: false # see "Docker" below
-  # docker_names: false # keep container names on this machine, whatever Veztor allows
   projects: # only the folders you list; the agent never crawls the disk
     - path: /srv/app
       type: npm # reads /srv/app/package-lock.json
@@ -121,9 +120,8 @@ what it does with it:
 - only `GET` requests (list running containers, inspect an image, read the OS release and package database from a
   container's filesystem); it never starts, stops, execs into or changes anything;
 - it decodes only the few fields it needs, so environment variables, labels, mounts and commands are never kept;
-- images appear as `image` plus their id; image names and tags are never sent. Run
-  `docker image inspect <id>` to see which one it is. Container names are sent only after you allow them on the Agents
-  page, and `scan.docker_names: false` keeps them on the machine whatever Veztor allows;
+- images appear as `image` plus their id; container names, image names and tags are never sent. Run
+  `docker image inspect <id>` to see which one it is;
 - the unit of inventory is the image behind running containers, up to 40 images; Debian and Ubuntu images are matched.
 
 The `veztor` user must be able to use the socket, for example `sudo usermod -aG docker veztor`. The shipped
