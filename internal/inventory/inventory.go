@@ -28,8 +28,12 @@ const (
 	KindContainer = "container"
 
 	EcoDeb      = "deb"
+	EcoApk      = "apk"
 	EcoNpm      = "npm"
 	EcoComposer = "composer"
+	EcoPyPI     = "pypi"
+	EcoGo       = "go"
+	EcoCargo    = "cargo"
 )
 
 type Component struct {

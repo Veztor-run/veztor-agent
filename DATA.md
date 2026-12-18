@@ -16,15 +16,16 @@ connection.
 | What                                                          | Why                                                                                  |
 | ------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `/var/lib/dpkg/status`                                        | the list of installed Debian/Ubuntu packages and their versions                      |
+| `/lib/apk/db/installed`                                       | the same for Alpine, only when there is no dpkg database                             |
 | `/etc/os-release`                                             | the OS name and version, so the right security data is used                          |
 | `/etc/machine-id` (or `/var/lib/dbus/machine-id`)             | hashed on the machine into stable ids (see below); never sent                        |
-| `package-lock.json` / `composer.lock` in folders **you** list | your application's dependencies. Only that one file per folder; symlinks are refused |
+| One lockfile in each folder **you** list: `package-lock.json`, `composer.lock`, `uv.lock`, `poetry.lock`, `pdm.lock`, `Pipfile.lock`, `requirements.txt`, `go.mod` or `Cargo.lock` | your application's dependencies. Only one file per folder (for Python, the first one found in that order); symlinks are refused. Files are parsed, never run: no `pip`, `go` or `cargo` is executed |
 | `/etc/veztor/agent.yaml`                                   | its configuration                                                                    |
 | the dpkg and apt databases, via `dpkg-query` / `apt-cache`    | only when you run `patch`: installed and candidate versions of the packages it names |
 | `/var/lib/veztor/identity.json`                            | its own credentials                                                                  |
 
 With `docker: true` only, it also makes read-only `GET` requests to the Docker socket: it lists running containers,
-inspects their images, and reads `/etc/os-release`, `/usr/lib/os-release` and `/var/lib/dpkg/status` from inside each
+inspects their images, and reads `/etc/os-release`, `/usr/lib/os-release`, `/var/lib/dpkg/status` and `/lib/apk/db/installed` from inside each
 image. Of the Docker API responses it keeps only the container id, image id, state, architecture and OS, and
 whether the image came from a registry (it has a registry digest) or was built on this machine. Container names, image names, tags and registry digests are never sent: they can reveal
 private registries, customers and projects.
@@ -65,10 +66,10 @@ All requests go to the `server_url` you configured, over HTTPS (plain HTTP only 
 | `collected_at`                       | when it was collected                                                                                                                                                    |
 | `kind`, `stable_key`, `content_hash` | as above                                                                                                                                                                 |
 | `display_name`                       | the server's `name`, the project's `name` (default `npm project 1`), or `image` plus the 12-character image id                                                         |
-| `attrs` (server)                     | OS name, id, version and codename, CPU architecture, `package_manager: dpkg`                                                                                             |
-| `attrs` (project)                    | `type`, `lockfile` (`package-lock.json` or `composer.lock`), `ecosystem`                                                                                                 |
+| `attrs` (server)                     | OS name, id, version and codename, CPU architecture, `package_manager: dpkg` or `apk`                                                                                     |
+| `attrs` (project)                    | `type`, `lockfile` (the file name that was read, such as `uv.lock` or `Cargo.lock`), `ecosystem`                                                                                                 |
 | `attrs` (image)                      | `runtime: docker`, the image id, CPU architecture, OS fields, package manager, `source` (`registry` or `local`), and a note when the image has no package list                                             |
-| `components`                         | per package: ecosystem, name, version, and where relevant the Debian source package and version, architecture, and whether an npm/Composer dependency is `prod` or `dev` |
+| `components`                         | per package: ecosystem (`deb`, `apk`, `npm`, `composer`, `pypi`, `go`, `cargo`), name, version, and where relevant the distribution source package and version, architecture, and whether a project dependency is `prod` or `dev`. Python `requirements.txt` files report only exactly pinned `name==version` lines; Go reports `go.mod` requirements (with `replace` applied; local-path replacements are dropped); Rust reports crates.io packages only |
 
 Snapshots are gzip-compressed on the wire.
 

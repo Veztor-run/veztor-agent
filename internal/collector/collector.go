@@ -8,6 +8,7 @@ package collector
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -52,6 +53,7 @@ type Collection struct {
 var (
 	osStat         = os.Stat
 	dpkgStatusPath = "/var/lib/dpkg/status"
+	apkInstalledDB = "/lib/apk/db/installed"
 	dockerSocket   = "/var/run/docker.sock"
 	osReleasePath  = "/etc/os-release"
 	machineIDPaths = []string{"/etc/machine-id", "/var/lib/dbus/machine-id"}
@@ -120,14 +122,22 @@ func shortErr(err error) string {
 
 func collectSystem(machineID, label string) (*inventory.Asset, Result) {
 	name := "System packages"
-	f, err := os.Open(dpkgStatusPath)
+	// The package database tells which family this machine is: dpkg (Debian, Ubuntu) or apk (Alpine). Debian
+	// is looked for first; apk is used only when there is no dpkg database but there is an apk one.
+	manager, dbPath, parse, code := "dpkg", dpkgStatusPath, ParseDpkgStatus, "dpkg"
+	if _, err := osStat(dpkgStatusPath); err != nil && os.IsNotExist(err) {
+		if _, aerr := osStat(apkInstalledDB); aerr == nil {
+			manager, dbPath, parse, code = "apk", apkInstalledDB, ParseApkInstalled, "apk"
+		}
+	}
+	f, err := os.Open(dbPath)
 	if err != nil {
-		return nil, failure(name, "system", "dpkg_unreadable", fmt.Sprintf("cannot read %s: %v", dpkgStatusPath, shortErr(err)))
+		return nil, failure(name, "system", code+"_unreadable", fmt.Sprintf("cannot read %s: %v", dbPath, shortErr(err)))
 	}
 	defer f.Close()
-	comps, err := ParseDpkgStatus(f)
+	comps, err := parse(f)
 	if err != nil {
-		return nil, failure(name, "system", "dpkg_read_error", shortErr(err))
+		return nil, failure(name, "system", code+"_read_error", shortErr(err))
 	}
 	osr := readOSRelease()
 	asset := &inventory.Asset{
@@ -136,7 +146,7 @@ func collectSystem(machineID, label string) (*inventory.Asset, Result) {
 		DisplayName: label,
 		Attrs: map[string]string{
 			"os": osr.pretty, "os_id": osr.id, "os_version_id": osr.versionID, "os_codename": osr.codename,
-			"arch": runtime.GOARCH, "package_manager": "dpkg",
+			"arch": runtime.GOARCH, "package_manager": manager,
 		},
 		Components: comps,
 	}
@@ -144,29 +154,82 @@ func collectSystem(machineID, label string) (*inventory.Asset, Result) {
 	return asset, Result{Status: transport.CollectorStatus{Name: name, Status: StatusOK, Detail: fmt.Sprintf("%d packages", len(asset.Components))}}
 }
 
+// lockSource is one file a project type can be read from.
+type lockSource struct {
+	file  string
+	parse func(io.Reader) ([]inventory.Component, error)
+	// max bounds how much of the file is read. TOML is decoded into memory as a whole, so it gets a lower limit.
+	max int64
+}
+
+type projectKind struct {
+	label     string // how the collector is named in statuses ("Python (shop)")
+	ecosystem string
+	// files are tried in order; the first one that exists is read, so a project that has both a
+	// uv.lock and a requirements.txt is described by the lock.
+	files []lockSource
+}
+
+const maxTomlBytes = 16 << 20
+
+var projectKinds = map[string]projectKind{
+	"npm":      {"npm", inventory.EcoNpm, []lockSource{{"package-lock.json", ParseNpmLock, maxLockfileBytes}}},
+	"composer": {"Composer", inventory.EcoComposer, []lockSource{{"composer.lock", ParseComposerLock, maxLockfileBytes}}},
+	"python": {"Python", inventory.EcoPyPI, []lockSource{
+		{"uv.lock", ParseUvLock, maxTomlBytes},
+		{"poetry.lock", ParsePoetryLock, maxTomlBytes},
+		{"pdm.lock", ParsePdmLock, maxTomlBytes},
+		{"Pipfile.lock", ParsePipfileLock, maxLockfileBytes},
+		{"requirements.txt", ParseRequirements, maxLockfileBytes},
+	}},
+	"go":   {"Go", inventory.EcoGo, []lockSource{{"go.mod", ParseGoMod, maxLockfileBytes}}},
+	"rust": {"Rust", inventory.EcoCargo, []lockSource{{"Cargo.lock", ParseCargoLock, maxTomlBytes}}},
+}
+
 func collectProject(machineID string, p config.Project) (*inventory.Asset, Result) {
-	lock, label, parse := "package-lock.json", "npm", ParseNpmLock
-	eco := inventory.EcoNpm
-	if p.Type == "composer" {
-		lock, label, parse, eco = "composer.lock", "Composer", ParseComposerLock, inventory.EcoComposer
+	kind, ok := projectKinds[p.Type]
+	if !ok {
+		return nil, failure(p.Type, p.Type, "unsupported_type", "unsupported project type")
 	}
-	name := fmt.Sprintf("%s (%s)", label, p.Name)
-	// Only the single named lockfile in the configured directory is read. A symlink is refused so a
-	// lockfile cannot be used to make the agent read some other file.
-	path := filepath.Join(p.Path, lock)
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, failure(name, p.Type, "lockfile_missing", lock+" not found")
+	name := fmt.Sprintf("%s (%s)", kind.label, p.Name)
+	// Only a single named file in the configured directory is read. A symlink is refused so a lockfile
+	// cannot be used to make the agent read some other file.
+	var src *lockSource
+	var info os.FileInfo
+	for i := range kind.files {
+		fi, err := os.Lstat(filepath.Join(p.Path, kind.files[i].file))
+		if err == nil {
+			src, info = &kind.files[i], fi
+			break
+		}
 	}
-	if info.Size() > maxLockfileBytes {
-		return nil, failure(name, p.Type, "lockfile_too_large", lock+" is larger than the 50 MB limit")
+	if src == nil {
+		want := kind.files[0].file
+		if len(kind.files) > 1 {
+			names := make([]string, len(kind.files))
+			for i, f := range kind.files {
+				names[i] = f.file
+			}
+			want = "none of " + strings.Join(names, ", ")
+		}
+		return nil, failure(name, p.Type, "lockfile_missing", want+" found")
 	}
-	f, err := os.Open(path)
+	lock := src.file
+	if !info.Mode().IsRegular() {
+		return nil, failure(name, p.Type, "lockfile_missing", lock+" is not a regular file")
+	}
+	if info.Size() > src.max {
+		return nil, failure(name, p.Type, "lockfile_too_large", fmt.Sprintf("%s is larger than the %d MB limit", lock, src.max>>20))
+	}
+	f, err := os.Open(filepath.Join(p.Path, lock))
 	if err != nil {
 		return nil, failure(name, p.Type, "lockfile_unreadable", lock+": "+shortErr(err))
 	}
 	defer f.Close()
-	comps, err := parse(io.LimitReader(f, maxLockfileBytes))
+	comps, err := src.parse(io.LimitReader(f, src.max))
+	if errors.Is(err, errNoPinnedVersions) {
+		return nil, failure(name, p.Type, "no_pinned_versions", lock+" has no pinned versions (name==version), so nothing can be checked; a lock file (uv.lock, poetry.lock) lists the exact versions")
+	}
 	if err != nil {
 		return nil, failure(name, p.Type, "lockfile_invalid", lock+" could not be parsed")
 	}
@@ -174,7 +237,7 @@ func collectProject(machineID string, p config.Project) (*inventory.Asset, Resul
 		Kind:        inventory.KindProject,
 		StableKey:   inventory.ProjectKey(machineID, p.Path),
 		DisplayName: p.Name,
-		Attrs:       map[string]string{"type": p.Type, "lockfile": lock, "ecosystem": eco},
+		Attrs:       map[string]string{"type": p.Type, "lockfile": lock, "ecosystem": kind.ecosystem},
 		Components:  comps,
 	}
 	asset.Finalize()

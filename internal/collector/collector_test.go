@@ -32,12 +32,15 @@ func fixture(t *testing.T) string {
 		}
 		return p
 	}
-	oldD, oldO, oldM, oldS := dpkgStatusPath, osReleasePath, machineIDPaths, dockerSocket
+	oldD, oldO, oldM, oldS, oldA := dpkgStatusPath, osReleasePath, machineIDPaths, dockerSocket, apkInstalledDB
+	apkInstalledDB = filepath.Join(dir, "no-apk-db")
 	dpkgStatusPath = write("status", "Package: a\nStatus: install ok installed\nVersion: 1\nArchitecture: amd64\n\nPackage: b\nStatus: install ok installed\nVersion: 2\nArchitecture: amd64\n\nPackage: c\nStatus: install ok installed\nVersion: 3\nArchitecture: all\n")
 	osReleasePath = write("os-release", "PRETTY_NAME=\"Ubuntu 22.04.4 LTS\"\nID=ubuntu\nVERSION_ID=\"22.04\"\nVERSION_CODENAME=jammy\n")
 	machineIDPaths = []string{write("machine-id", "abc123\n")}
 	dockerSocket = filepath.Join(dir, "docker.sock")
-	t.Cleanup(func() { dpkgStatusPath, osReleasePath, machineIDPaths, dockerSocket = oldD, oldO, oldM, oldS })
+	t.Cleanup(func() {
+		dpkgStatusPath, osReleasePath, machineIDPaths, dockerSocket, apkInstalledDB = oldD, oldO, oldM, oldS, oldA
+	})
 	return dir
 }
 
