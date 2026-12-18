@@ -21,6 +21,10 @@ func TestValidateServerURL(t *testing.T) {
 		{"missing", Config{}, "not a valid URL"},
 		{"bad scheme", Config{ServerURL: "ftp://x.example.com"}, "not supported"},
 		{"bad project type", Config{ServerURL: "https://a.example.com", Scan: Scan{Projects: []Project{{Path: "/srv/a", Type: "pip"}}}}, "unsupported type"},
+		{"python project ok", Config{ServerURL: "https://a.example.com", Scan: Scan{Projects: []Project{{Path: "/srv/a", Type: "python"}}}}, ""},
+		{"go project ok", Config{ServerURL: "https://a.example.com", Scan: Scan{Projects: []Project{{Path: "/srv/a", Type: "go"}}}}, ""},
+		{"rust project ok", Config{ServerURL: "https://a.example.com", Scan: Scan{Projects: []Project{{Path: "/srv/a", Type: "rust"}}}}, ""},
+		{"cargo is called rust", Config{ServerURL: "https://a.example.com", Scan: Scan{Projects: []Project{{Path: "/srv/a", Type: "cargo"}}}}, "use npm, composer, python, go or rust"},
 		{"relative project path", Config{ServerURL: "https://a.example.com", Scan: Scan{Projects: []Project{{Path: "srv/a", Type: "npm"}}}}, "absolute"},
 	}
 	for _, c := range cases {

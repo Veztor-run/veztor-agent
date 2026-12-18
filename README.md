@@ -48,11 +48,11 @@ A minimal `agent.yaml`:
 server_url: https://veztor.example.com
 name: web-server # shown in Veztor instead of the hostname
 scan:
-  system: true # Debian/Ubuntu packages
+  system: true # Debian, Ubuntu or Alpine packages
   docker: false # opt-in
   projects: # only these folders; the paths never leave the machine
     - path: /srv/app
-      type: npm
+      type: npm # or composer, python, go, rust
       name: main app
 ```
 
@@ -77,6 +77,8 @@ until restarted.
 | -------------------------------------- | ----------------------------------------------------------- |
 | `cmd/veztor-agent/main.go`          | the commands: `enroll`, `run`, `once`, `preview`, `patch`   |
 | `internal/collector/collector.go`      | reads the package database, `os-release` and lockfiles      |
+| `internal/collector/apk.go`            | parses the Alpine package database                          |
+| `internal/collector/lockfiles.go`      | parses Python, Go and Rust lockfiles                        |
 | `internal/collector/parse.go`          | parses dpkg status, `package-lock.json` and `composer.lock` |
 | `internal/collector/docker.go`         | the opt-in, `GET`-only Docker inventory                     |
 | `internal/inventory/inventory.go`      | the shape of what is reported, and the hashed stable ids    |
