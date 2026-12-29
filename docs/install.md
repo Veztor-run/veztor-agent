@@ -14,9 +14,11 @@ below for you. This page is for people who would rather do them by hand.
 
 ## Supported systems
 
-Debian and Ubuntu hosts (package inventory from `/var/lib/dpkg/status`), Docker images based on Debian or Ubuntu,
-and npm and Composer projects you name explicitly. Other distributions and Alpine-based images are recorded but not
-yet matched against vulnerabilities.
+Debian, Ubuntu and Alpine hosts (package inventory from `/var/lib/dpkg/status` or `/lib/apk/db/installed`), Docker
+images based on Debian, Ubuntu or Alpine, and npm, Composer, Python, Go and Rust projects you name explicitly. Other
+distributions are recorded but not yet matched against vulnerabilities. The steps below and the shipped unit file
+assume systemd; on Alpine, run the binary under your own service manager. `veztor-agent patch` uses apt and does
+not apply to Alpine.
 
 ## 1. Download and install
 
@@ -76,6 +78,13 @@ scan:
     - path: /var/www/shop
       type: composer # reads /var/www/shop/composer.lock
       name: shop
+    - path: /srv/api
+      type: python # reads uv.lock, poetry.lock, pdm.lock, Pipfile.lock or requirements.txt (first found)
+      name: api
+    - path: /srv/gateway
+      type: go # reads go.mod
+    - path: /srv/worker
+      type: rust # reads Cargo.lock
 ```
 
 `http://` is accepted only for `localhost`; anything else must be `https://`.
@@ -122,7 +131,7 @@ what it does with it:
 - it decodes only the few fields it needs, so environment variables, labels, mounts and commands are never kept;
 - images appear as `image` plus their id; container names, image names and tags are never sent. Run
   `docker image inspect <id>` to see which one it is;
-- the unit of inventory is the image behind running containers, up to 40 images; Debian and Ubuntu images are matched.
+- the unit of inventory is the image behind running containers, up to 40 images; Debian, Ubuntu and Alpine images are matched.
 
 The `veztor` user must be able to use the socket, for example `sudo usermod -aG docker veztor`. The shipped
 systemd unit allows `AF_UNIX` for this; remove it if you never enable Docker inventory. If the Docker API cannot be

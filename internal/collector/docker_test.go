@@ -275,12 +275,12 @@ func TestDockerFollowsOsReleaseSymlinkButOnlyToSystemPaths(t *testing.T) {
 
 func TestDockerOtherDistributionsAreRecordedButNotMatched(t *testing.T) {
 	fixture(t)
-	alpine := fakeImage{id: "sha256:aaa", tags: []string{"alpine:3.19"}, files: map[string]string{"/etc/os-release": "PRETTY_NAME=\"Alpine Linux v3.19\"\nID=alpine\nVERSION_ID=3.19.1\n"}}
+	rocky := fakeImage{id: "sha256:aaa", tags: []string{"rockylinux:9"}, files: map[string]string{"/etc/os-release": "PRETTY_NAME=\"Rocky Linux 9.3\"\nID=rocky\nVERSION_ID=9.3\n"}}
 	distroless := fakeImage{id: "sha256:bbb", tags: []string{"gcr.io/distroless/base"}, files: map[string]string{
 		"/etc/os-release": "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nID=debian\nVERSION_ID=\"12\"\n"}}
 	fd := &fakeDocker{
 		containers: []map[string]any{ctr("c1", "sha256:aaa", "a", "running"), ctr("c2", "sha256:bbb", "b", "running")},
-		images:     map[string]fakeImage{"sha256:aaa": alpine, "sha256:bbb": distroless},
+		images:     map[string]fakeImage{"sha256:aaa": rocky, "sha256:bbb": distroless},
 	}
 	startDocker(t, fd)
 	col := Collect(context.Background(), dockerCfg())
@@ -292,7 +292,7 @@ func TestDockerOtherDistributionsAreRecordedButNotMatched(t *testing.T) {
 			t.Fatalf("%s must have no components", a.DisplayName)
 		}
 	}
-	if col.Assets[0].Attrs["package_manager"] != "apk" || !strings.Contains(col.Assets[1].Attrs["note"], "no dpkg package database") {
+	if col.Assets[0].Attrs["package_manager"] != "unknown" || !strings.Contains(col.Assets[1].Attrs["note"], "no dpkg package database") {
 		t.Fatalf("attrs: %+v %+v", col.Assets[0].Attrs, col.Assets[1].Attrs)
 	}
 	if r := find(col.Results, "Docker"); r.Status.Status != StatusOK || !strings.Contains(r.Status.Detail, "2 not matched yet") {

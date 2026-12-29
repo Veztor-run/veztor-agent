@@ -248,7 +248,7 @@ func collectDocker(ctx context.Context, cfg config.Config, machineID string) doc
 
 	detail := fmt.Sprintf("%d %s from %d running %s", len(order), plural(len(order), "image", "images"), countRunning(containers), plural(countRunning(containers), "container", "containers"))
 	if notMatched > 0 {
-		detail += fmt.Sprintf("; %d not matched yet (only Debian and Ubuntu images are supported)", notMatched)
+		detail += fmt.Sprintf("; %d not matched yet (only Debian, Ubuntu and Alpine images are supported)", notMatched)
 	}
 	switch {
 	case failed > 0:
@@ -278,8 +278,8 @@ func countRunning(cs []dockerContainer) int {
 	return n
 }
 
-// collectImage builds the asset for one image. `supported` is false when the image is not Debian or
-// Ubuntu based (it is still recorded, with no components, so it shows up and can be matched later).
+// collectImage builds the asset for one image. `supported` is false when the image is not Debian, Ubuntu or
+// Alpine based (it is still recorded, with no components, so it shows up and can be matched later).
 func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, container string) (*inventory.Asset, bool, error) {
 	var img dockerImage
 	if err := c.getJSON(ctx, "/images/"+url.PathEscape(imageID)+"/json", nil, &img); err != nil {
@@ -322,26 +322,32 @@ func collectImage(ctx context.Context, c *dockerClient, machineID, imageID, cont
 		Attrs:       attrs,
 	}
 
-	supported := osr.id == "debian" || osr.id == "ubuntu"
+	var manager, dbPath, missing string
+	var parse func(io.Reader) ([]inventory.Component, error)
+	switch osr.id {
+	case "debian", "ubuntu":
+		manager, dbPath, parse, missing = "dpkg", "/var/lib/dpkg/status", ParseDpkgStatus, "no dpkg package database in this image"
+	case "alpine":
+		manager, dbPath, parse, missing = "apk", "/lib/apk/db/installed", ParseApkInstalled, "no apk package database in this image"
+	}
+	supported := manager != ""
 	if supported {
-		attrs["package_manager"] = "dpkg"
-		b, err := c.readFile(ctx, container, "/var/lib/dpkg/status")
+		attrs["package_manager"] = manager
+		b, err := c.readFile(ctx, container, dbPath)
 		switch {
 		case errors.Is(err, errDockerNotFound):
-			// Minimal and "distroless" images keep no dpkg status file: nothing to match, say so.
-			attrs["note"] = "no dpkg package database in this image"
+			// Minimal and "distroless" images keep no package database: nothing to match, say so.
+			attrs["note"] = missing
 			supported = false
 		case err != nil:
 			return nil, false, fmt.Errorf("image %s: %w", shortImageID(imageID), err)
 		default:
-			comps, err := ParseDpkgStatus(strings.NewReader(string(b)))
+			comps, err := parse(strings.NewReader(string(b)))
 			if err != nil {
 				return nil, false, fmt.Errorf("image %s: package database could not be parsed", shortImageID(imageID))
 			}
 			asset.Components = comps
 		}
-	} else if osr.id == "alpine" {
-		attrs["package_manager"] = "apk"
 	} else {
 		attrs["package_manager"] = "unknown"
 	}

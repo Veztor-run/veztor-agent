@@ -32,7 +32,8 @@ func fixture(t *testing.T) string {
 		}
 		return p
 	}
-	oldD, oldO, oldM, oldS := dpkgStatusPath, osReleasePath, machineIDPaths, dockerSocket
+	oldD, oldO, oldM, oldS, oldA := dpkgStatusPath, osReleasePath, machineIDPaths, dockerSocket, apkInstalledDB
+	apkInstalledDB = filepath.Join(dir, "no-apk-db")
 	oldL, oldK := aptListsDir, kernelReleasePath
 	aptListsDir = filepath.Join(dir, "lists") // none: nothing is marked obsolete
 	kernelReleasePath = write("osrelease", "6.1.0-18-amd64\n")
@@ -41,7 +42,9 @@ func fixture(t *testing.T) string {
 	osReleasePath = write("os-release", "PRETTY_NAME=\"Ubuntu 22.04.4 LTS\"\nID=ubuntu\nVERSION_ID=\"22.04\"\nVERSION_CODENAME=jammy\n")
 	machineIDPaths = []string{write("machine-id", "abc123\n")}
 	dockerSocket = filepath.Join(dir, "docker.sock")
-	t.Cleanup(func() { dpkgStatusPath, osReleasePath, machineIDPaths, dockerSocket = oldD, oldO, oldM, oldS })
+	t.Cleanup(func() {
+		dpkgStatusPath, osReleasePath, machineIDPaths, dockerSocket, apkInstalledDB = oldD, oldO, oldM, oldS, oldA
+	})
 	return dir
 }
 

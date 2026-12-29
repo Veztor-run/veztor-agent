@@ -24,7 +24,7 @@ const (
 // server only ever sees Name.
 type Project struct {
 	Path string `yaml:"path"`
-	Type string `yaml:"type"` // "npm" or "composer"
+	Type string `yaml:"type"` // "npm", "composer", "python", "go" or "rust"
 	Name string `yaml:"name"` // how the project appears in Veztor
 }
 
@@ -87,6 +87,14 @@ func Load(path string) (Config, error) {
 	return cfg, nil
 }
 
+func validProjectType(t string) bool {
+	switch t {
+	case "npm", "composer", "python", "go", "rust":
+		return true
+	}
+	return false
+}
+
 func isLoopback(host string) bool {
 	if host == "localhost" {
 		return true
@@ -117,8 +125,8 @@ func (c Config) Validate() error {
 		if len(p.Name) > maxNameLen {
 			return fmt.Errorf("scan.projects: name for %s must be at most %d characters", p.Path, maxNameLen)
 		}
-		if p.Type != "npm" && p.Type != "composer" {
-			return fmt.Errorf("scan.projects: unsupported type %q for %s (use npm or composer)", p.Type, p.Path)
+		if !validProjectType(p.Type) {
+			return fmt.Errorf("scan.projects: unsupported type %q for %s (use npm, composer, python, go or rust)", p.Type, p.Path)
 		}
 		if !strings.HasPrefix(p.Path, "/") {
 			return fmt.Errorf("scan.projects: path %q must be absolute", p.Path)
