@@ -129,16 +129,21 @@ func collectSystem(machineID, label string) (*inventory.Asset, Result) {
 	if err != nil {
 		return nil, failure(name, "system", "dpkg_read_error", shortErr(err))
 	}
+	markObsolete(comps)
 	osr := readOSRelease()
+	attrs := map[string]string{
+		"os": osr.pretty, "os_id": osr.id, "os_version_id": osr.versionID, "os_codename": osr.codename,
+		"arch": runtime.GOARCH, "package_manager": "dpkg",
+	}
+	if k := kernelRelease(); k != "" {
+		attrs["kernel"] = k
+	}
 	asset := &inventory.Asset{
 		Kind:        inventory.KindHost,
 		StableKey:   inventory.HostKey(machineID),
 		DisplayName: label,
-		Attrs: map[string]string{
-			"os": osr.pretty, "os_id": osr.id, "os_version_id": osr.versionID, "os_codename": osr.codename,
-			"arch": runtime.GOARCH, "package_manager": "dpkg",
-		},
-		Components: comps,
+		Attrs:       attrs,
+		Components:  comps,
 	}
 	asset.Finalize()
 	return asset, Result{Status: transport.CollectorStatus{Name: name, Status: StatusOK, Detail: fmt.Sprintf("%d packages", len(asset.Components))}}

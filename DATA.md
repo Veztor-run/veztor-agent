@@ -17,10 +17,12 @@ connection.
 | ------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `/var/lib/dpkg/status`                                        | the list of installed Debian/Ubuntu packages and their versions                      |
 | `/etc/os-release`                                             | the OS name and version, so the right security data is used                          |
+| `/var/lib/apt/lists/*_Packages`                               | only their `Package:` lines: which installed packages no apt source offers any more  |
+| `/proc/sys/kernel/osrelease`                                  | the running kernel version, so files of old kernels are told apart from the running one |
 | `/etc/machine-id` (or `/var/lib/dbus/machine-id`)             | hashed on the machine into stable ids (see below); never sent                        |
 | `package-lock.json` / `composer.lock` in folders **you** list | your application's dependencies. Only that one file per folder; symlinks are refused |
 | `/etc/veztor/agent.yaml`                                   | its configuration                                                                    |
-| the dpkg and apt databases, via `dpkg-query` / `apt-cache`    | only when you run `patch`: installed and candidate versions of the packages it names |
+| the dpkg and apt databases, via `dpkg-query` / `apt-cache`    | only when you run `patch`: installed and candidate versions of the packages it names, and which installed programs still use a leftover one |
 | `/var/lib/veztor/identity.json`                            | its own credentials                                                                  |
 
 With `docker: true` only, it also makes read-only `GET` requests to the Docker socket: it lists running containers,
@@ -65,10 +67,10 @@ All requests go to the `server_url` you configured, over HTTPS (plain HTTP only 
 | `collected_at`                       | when it was collected                                                                                                                                                    |
 | `kind`, `stable_key`, `content_hash` | as above                                                                                                                                                                 |
 | `display_name`                       | the server's `name`, the project's `name` (default `npm project 1`), or `image` plus the 12-character image id                                                         |
-| `attrs` (server)                     | OS name, id, version and codename, CPU architecture, `package_manager: dpkg`                                                                                             |
+| `attrs` (server)                     | OS name, id, version and codename, CPU architecture, `package_manager: dpkg`, and the running kernel version (`kernel`, for example `6.12.122+deb13-amd64`)              |
 | `attrs` (project)                    | `type`, `lockfile` (`package-lock.json` or `composer.lock`), `ecosystem`                                                                                                 |
 | `attrs` (image)                      | `runtime: docker`, the image id, CPU architecture, OS fields, package manager, `source` (`registry` or `local`), and a note when the image has no package list                                             |
-| `components`                         | per package: ecosystem, name, version, and where relevant the Debian source package and version, architecture, and whether an npm/Composer dependency is `prod` or `dev` |
+| `components`                         | per package: ecosystem, name, version, and where relevant the Debian source package and version, architecture, whether an npm/Composer dependency is `prod` or `dev`, and `obsolete: true` for a Debian/Ubuntu package none of your apt sources offer any more (left over from an older release, or an old kernel) |
 
 Snapshots are gzip-compressed on the wire.
 
@@ -77,8 +79,8 @@ Snapshots are gzip-compressed on the wire.
 A signed `GET /api/agent/v1/patches` with **no body**: it sends nothing about your machine. The server replies with the
 fixes it knows for this server: advisory id, package name, architecture, installed and fixed versions. That is data,
 not instructions; see "Patching" in the [README](README.md) for how the agent treats it. `patch` also runs
-`dpkg-query`, `dpkg --compare-versions`, `apt-cache` and `apt-get` on the machine (and, with `--apply`, upgrades the
-named packages), and sends nothing back: Veztor learns of the result from the next normal inventory.
+`dpkg-query`, `dpkg --compare-versions`, `apt-cache` and `apt-get` on the machine (`apt-get -s`, a simulation, to see
+what removing leftovers would remove; and, with `--apply`, upgrades the named packages), and sends nothing back: Veztor learns of the result from the next normal inventory.
 
 ## What it never sends
 

@@ -4,8 +4,13 @@
 // starts `veztor-agent patch --apply` as root. The server's answer is treated as data and is
 // never trusted to decide what to run: every item is re-checked against this machine (the package
 // is installed, its version really is older than the fix, and the version apt would install
-// really contains the fix), and the only command ever run is
+// really contains the fix), and the only command that changes anything is
 // `apt-get install --only-upgrade --no-remove -- <validated package names>`.
+//
+// What it cannot upgrade it explains: a package no apt source offers any more (a leftover from an
+// older release, or an old kernel) has to be removed, so the plan names the installed programs that
+// still use it (`apt-cache rdepends`) and checks with apt's simulation (`apt-get -s remove`) what
+// removing the others would take. It never removes anything itself.
 package patcher
 
 import (
@@ -13,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"regexp"
 	"sort"
@@ -72,6 +78,20 @@ const (
 	Skip    Status = "skip"    // nothing to do, or not safe/possible to do automatically
 )
 
+// Kind says, in one word, what a person should do about an item.
+type Kind string
+
+const (
+	KindUpgrade    Kind = "upgrade"     // the patch command upgrades it
+	KindLeftover   Kind = "leftover"    // no apt source offers it any more: remove it
+	KindOldKernel  Kind = "old_kernel"  // a package of a kernel the machine no longer runs: remove it
+	KindKernel     Kind = "kernel"      // the running kernel: update it and restart, at a time you choose
+	KindNotYet     Kind = "not_yet"     // the fix is announced but not published for this system yet: wait
+	KindNoSecurity Kind = "no_security" // the fix is published, but the security source is not set up
+	KindNoNewer    Kind = "no_newer"    // apt shows no newer version (nothing published for this system)
+	KindDone       Kind = "done"        // already fixed, or not installed any more
+)
+
 // Item is one package, after being checked against this machine.
 type Item struct {
 	Package    string
@@ -81,13 +101,31 @@ type Item struct {
 	Fixed      string // source version that contains the fix
 	Advisories []string
 	Status     Status
-	Reason     string // why it is skipped, or what to know
+	Kind       Kind
+	Reason     string   // why it is skipped, or what to know
+	UsedBy     []string // leftovers only: installed packages that still depend on it (other leftovers left out)
 }
 
 // Plan is what would change. Nothing has been changed yet.
 type Plan struct {
 	Items   []Item
 	Changes []string // lines from apt's own simulation: what it would install, including new dependencies
+	// Kernel is the running kernel release, for example "6.12.122+deb13-amd64" (empty when unknown).
+	Kernel string
+	// RemoveAlso lists packages that removing the leftovers nothing needs would also remove, from
+	// apt's own simulation. Normally empty.
+	RemoveAlso []string
+}
+
+// ByKind returns the items of one kind, in plan order.
+func (p Plan) ByKind(k Kind) []Item {
+	var out []Item
+	for _, it := range p.Items {
+		if it.Kind == k {
+			out = append(out, it)
+		}
+	}
+	return out
 }
 
 // Upgrades returns the items that would be upgraded.
@@ -104,9 +142,26 @@ func (p Plan) Upgrades() []Item {
 // Patcher builds and applies plans.
 type Patcher struct {
 	Run Runner
+	// KernelRelease returns the running kernel ("6.12.122+deb13-amd64"); tests replace it.
+	KernelRelease func() string
+
+	security *bool // whether apt has a security source, read once per plan
 }
 
-func New() *Patcher { return &Patcher{Run: ExecRunner{}} }
+func New() *Patcher { return &Patcher{Run: ExecRunner{}, KernelRelease: runningKernel} }
+
+// runningKernel reads the running kernel release; empty when unreadable or odd-looking.
+func runningKernel() string {
+	b, err := os.ReadFile("/proc/sys/kernel/osrelease")
+	if err != nil {
+		return ""
+	}
+	k := strings.TrimSpace(string(b))
+	if !kernelRe.MatchString(k) {
+		return ""
+	}
+	return k
+}
 
 // group merges items for the same package and keeps the highest fixed version, so one upgrade
 // resolves all of its advisories.
@@ -122,6 +177,10 @@ func (p *Patcher) Plan(ctx context.Context, items []transport.PatchItem) (Plan, 
 		items = items[:maxItems]
 	}
 	var plan Plan
+	p.security = nil
+	if p.KernelRelease != nil {
+		plan.Kernel = p.KernelRelease()
+	}
 	groups := map[string]*group{}
 	var order []string
 	for _, it := range items {
@@ -146,7 +205,7 @@ func (p *Patcher) Plan(ctx context.Context, items []transport.PatchItem) (Plan, 
 	var targets []string
 	for _, key := range order {
 		g := groups[key]
-		item := p.check(ctx, g)
+		item := p.check(ctx, g, plan.Kernel)
 		plan.Items = append(plan.Items, item)
 		if item.Status == Upgrade {
 			targets = append(targets, target(item))
@@ -169,7 +228,118 @@ func (p *Patcher) Plan(ctx context.Context, items []transport.PatchItem) (Plan, 
 			}
 		}
 	}
+	p.explainLeftovers(ctx, &plan)
 	return plan, nil
+}
+
+// explainLeftovers finds, for each leftover, which installed programs still depend on it, and asks
+// apt (simulation only) what removing the ones nothing needs would remove. It changes nothing.
+func (p *Patcher) explainLeftovers(ctx context.Context, plan *Plan) {
+	removable := map[string]bool{}
+	for _, it := range plan.Items {
+		if it.Kind == KindLeftover || it.Kind == KindOldKernel {
+			removable[it.Package] = true
+		}
+	}
+	if len(removable) == 0 {
+		return
+	}
+	// Who depends on each leftover. A leftover needed only by another leftover is needed by whatever
+	// needs that one, so follow such chains until nothing changes.
+	direct := map[string][]string{}
+	for _, it := range plan.Items {
+		if it.Kind != KindLeftover {
+			continue
+		}
+		out, err := p.Run.Run(ctx, aptCache, "rdepends", "--installed", "--no-recommends", "--no-suggests",
+			"--no-conflicts", "--no-breaks", "--no-replaces", "--no-enhances", target(it))
+		if err != nil {
+			direct[it.Package] = []string{"(unknown)"} // cannot tell: never offered as free to remove
+			continue
+		}
+		direct[it.Package] = reverseDepends(out, it.Package)
+	}
+	users := map[string]map[string]bool{}
+	for pkg, deps := range direct {
+		users[pkg] = map[string]bool{}
+		for _, d := range deps {
+			if !removable[d] {
+				users[pkg][d] = true
+			}
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for pkg, deps := range direct {
+			for _, d := range deps {
+				for u := range users[d] {
+					if !users[pkg][u] {
+						users[pkg][u] = true
+						changed = true
+					}
+				}
+			}
+		}
+	}
+	for i := range plan.Items {
+		it := &plan.Items[i]
+		if it.Kind != KindLeftover {
+			continue
+		}
+		for u := range users[it.Package] {
+			it.UsedBy = append(it.UsedBy, u)
+		}
+		sort.Strings(it.UsedBy)
+	}
+	var names []string
+	for _, it := range plan.Items {
+		if (it.Kind == KindLeftover && len(it.UsedBy) == 0) || it.Kind == KindOldKernel {
+			names = append(names, target(it))
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	out, err := p.Run.Run(ctx, aptGet, append([]string{"-s", "remove", "--"}, names...)...)
+	if err != nil {
+		return
+	}
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l)
+		if len(f) >= 2 && f[0] == "Remv" {
+			name := strings.SplitN(f[1], ":", 2)[0]
+			if !removable[name] && pkgRe.MatchString(name) {
+				plan.RemoveAlso = append(plan.RemoveAlso, name)
+			}
+		}
+	}
+	sort.Strings(plan.RemoveAlso)
+}
+
+// reverseDepends reads `apt-cache rdepends` output: the installed packages that depend on pkg,
+// leaving out pkg itself and "|" alternatives (another package can satisfy those).
+func reverseDepends(out, pkg string) []string {
+	seen := map[string]bool{}
+	var users []string
+	started := false
+	for _, l := range strings.Split(out, "\n") {
+		t := strings.TrimSpace(l)
+		if !started {
+			started = t == "Reverse Depends:"
+			continue
+		}
+		if t == "" || strings.HasPrefix(t, "|") {
+			continue
+		}
+		name := strings.SplitN(t, ":", 2)[0]
+		if name == pkg || seen[name] || !pkgRe.MatchString(name) {
+			continue
+		}
+		seen[name] = true
+		users = append(users, name)
+	}
+	sort.Strings(users)
+	return users
 }
 
 func target(it Item) string {
@@ -179,35 +349,81 @@ func target(it Item) string {
 	return it.Package
 }
 
-// check decides, from this machine's own state, what can be done for one package.
-func (p *Patcher) check(ctx context.Context, g *group) Item {
-	it := Item{Package: g.pkg, Arch: g.arch, Fixed: g.fixed, Advisories: g.advisory, Status: Skip}
-	if strings.HasPrefix(g.pkg, "linux-image") || strings.HasPrefix(g.pkg, "linux-headers") || g.pkg == "linux" {
-		it.Reason = "kernel: update it yourself, because it needs a reboot you should schedule"
-		return it
+// kernelPkgRe matches the packages of one kernel version: linux-image-6.12.122+deb13-amd64,
+// linux-headers-6.8.0-45, linux-kbuild-6.12.122+deb13, linux-modules-extra-6.8.0-45-generic.
+var kernelPkgRe = regexp.MustCompile(`^linux-[a-z-]+-[0-9]`)
+
+var kernelRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+~-]{0,127}$`)
+
+// kernelBase drops the flavour: "6.12.122+deb13-amd64" gives "6.12.122+deb13", "6.8.0-45-generic" gives "6.8.0-45".
+var flavourRe = regexp.MustCompile(`-[a-z][a-z0-9-]*$`)
+
+// ofRunningKernel reports whether a kernel package belongs to the running kernel. With the running
+// kernel unknown, every kernel package counts as running (never called old by mistake).
+func ofRunningKernel(pkg, kernel string) bool {
+	base := flavourRe.ReplaceAllString(kernel, "")
+	if base == "" {
+		return true
 	}
+	return strings.Contains(pkg+"-", "-"+base+"-")
+}
+
+// check decides, from this machine's own state, what can be done for one package.
+func (p *Patcher) check(ctx context.Context, g *group, kernel string) Item {
+	it := Item{Package: g.pkg, Arch: g.arch, Fixed: g.fixed, Advisories: g.advisory, Status: Skip}
 	inst, instSrc, err := p.installed(ctx, g.pkg, g.arch)
 	if err != nil {
-		it.Reason = "not installed here any more (it will clear on the next check-in)"
+		it.Kind, it.Reason = KindDone, "not installed here any more (it clears at the next check-in)"
 		return it
 	}
 	it.Installed = inst
 	if p.versionGE(ctx, instSrc, g.fixed) {
-		it.Reason = "already fixed here (it will clear on the next check-in)"
+		it.Kind, it.Reason = KindDone, "already fixed here (it clears at the next check-in)"
 		return it
 	}
-	cand, candSrc, err := p.candidate(ctx, g.pkg, g.arch)
+	isKernel := kernelPkgRe.MatchString(g.pkg) || g.pkg == "linux"
+	cand, candSrc, offered, err := p.candidate(ctx, g.pkg, g.arch)
+	if !offered {
+		if isKernel && !ofRunningKernel(g.pkg, kernel) {
+			it.Kind, it.Reason = KindOldKernel, "belongs to an older kernel this server no longer runs: remove it"
+		} else if isKernel {
+			it.Kind, it.Reason = KindKernel, "the running kernel: install the newer one and restart"
+		} else {
+			it.Kind, it.Reason = KindLeftover, "none of your package sources offer it any more, so no update will reach it: remove it"
+		}
+		return it
+	}
+	if isKernel {
+		it.Kind, it.Reason = KindKernel, "kernel: install it and restart, at a time you choose"
+		return it
+	}
 	if err != nil || cand == "" {
-		it.Reason = "apt shows no newer version"
+		it.Kind, it.Reason = KindNoNewer, "apt shows no newer version"
 		return it
 	}
 	it.Candidate = cand
 	if !p.versionGE(ctx, candSrc, g.fixed) {
-		it.Reason = "the newest version in your apt sources (" + cand + ") does not contain the fix yet; enable the security repository or wait for the distribution"
+		if p.hasSecuritySource(ctx) {
+			it.Kind, it.Reason = KindNotYet, "the fix is announced but not published for your system yet: nothing to do now"
+		} else {
+			it.Kind, it.Reason = KindNoSecurity, "the fix comes from the security updates source, which this server does not use"
+		}
 		return it
 	}
-	it.Status = Upgrade
+	it.Status, it.Kind = Upgrade, KindUpgrade
 	return it
+}
+
+// hasSecuritySource reports whether apt is set up to receive security updates (Debian's
+// debian-security or Ubuntu's -security suites). Read once per plan.
+func (p *Patcher) hasSecuritySource(ctx context.Context) bool {
+	if p.security != nil {
+		return *p.security
+	}
+	out, err := p.Run.Run(ctx, aptCache, "policy")
+	has := err == nil && (strings.Contains(out, "-security") || strings.Contains(out, "/debian-security"))
+	p.security = &has
+	return has
 }
 
 func (p *Patcher) installed(ctx context.Context, pkg, arch string) (binVer, srcVer string, err error) {
@@ -226,16 +442,19 @@ func (p *Patcher) installed(ctx context.Context, pkg, arch string) (binVer, srcV
 	return f[1], f[2], nil
 }
 
-// candidate returns the version apt would install and that version's source version.
-func (p *Patcher) candidate(ctx context.Context, pkg, arch string) (binVer, srcVer string, err error) {
+// candidate returns the version apt would install and that version's source version, and whether
+// any apt source offers the package at all (false when its version table names only the dpkg
+// status file: apt calls such a package "obsolete").
+func (p *Patcher) candidate(ctx context.Context, pkg, arch string) (binVer, srcVer string, offered bool, err error) {
 	name := pkg
 	if arch != "" {
 		name += ":" + arch
 	}
 	out, err := p.Run.Run(ctx, aptCache, "policy", name)
 	if err != nil {
-		return "", "", err
+		return "", "", true, err
 	}
+	offered = offeredBySource(out)
 	for _, l := range strings.Split(out, "\n") {
 		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "Candidate:"); ok {
 			binVer = strings.TrimSpace(v)
@@ -243,13 +462,39 @@ func (p *Patcher) candidate(ctx context.Context, pkg, arch string) (binVer, srcV
 		}
 	}
 	if binVer == "" || binVer == "(none)" || !verRe.MatchString(binVer) {
-		return "", "", errors.New("no candidate")
+		return "", "", offered, errors.New("no candidate")
 	}
 	show, err := p.Run.Run(ctx, aptCache, "show", "--no-all-versions", name+"="+binVer)
 	if err != nil {
-		return binVer, "", err
+		return binVer, "", offered, err
 	}
-	return binVer, sourceVersion(show, binVer), nil
+	return binVer, sourceVersion(show, binVer), offered, nil
+}
+
+// sourceLineRe matches a source line of `apt-cache policy` ("        500 http://deb.debian.org/debian
+// trixie/main amd64 Packages", "        100 /var/lib/dpkg/status"), not a version line ("     2.6.1 100").
+var sourceLineRe = regexp.MustCompile(`^\s+-?[0-9]+ (\S.*)$`)
+
+// offeredBySource reads `apt-cache policy <pkg>`. Without a version table it cannot tell, and says
+// "offered", so an unreadable answer never makes a package look obsolete.
+func offeredBySource(policy string) bool {
+	_, table, found := strings.Cut(policy, "Version table:")
+	if !found {
+		return true
+	}
+	sawStatus := false
+	for _, l := range strings.Split(table, "\n") {
+		m := sourceLineRe.FindStringSubmatch(l)
+		if m == nil {
+			continue
+		}
+		if strings.TrimSpace(m[1]) == "/var/lib/dpkg/status" {
+			sawStatus = true
+			continue
+		}
+		return true
+	}
+	return !sawStatus
 }
 
 // sourceVersion reads the "Source: name (version)" line of an apt-cache stanza; with no version

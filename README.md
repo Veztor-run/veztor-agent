@@ -67,9 +67,19 @@ For each vulnerable package that Veztor knows a fix for, the agent checks on you
 installed, that its version is older than the fix, and that the version apt would install contains the fix (compared
 with `dpkg --compare-versions`). Only then does it upgrade, with `--only-upgrade --no-remove`, so it never installs a
 new program you didn't have, and never removes one. Afterwards it checks that the fix is really in place and says so.
-Kernels are skipped (they need a reboot you should schedule), and so are fixes your apt sources don't offer yet. Run it
-by hand or from your own cron job; the systemd service never does it. Programs already running keep the old code
+Run it by hand or from your own cron job; the systemd service never does it. Programs already running keep the old code
 until restarted.
+
+What it cannot upgrade, it explains in plain words, grouped by what to do:
+
+- **Leftovers from an older version of the system** (packages none of your apt sources offer any more, usually left
+  behind by an upgrade to a newer release): no update will reach them. It lists the ones nothing uses, with the
+  `sudo apt remove` command to copy (checked first with apt's own simulation), and names the program that still uses
+  each of the others. It never removes anything itself.
+- **Files of old kernels** the server no longer runs: the command that removes them.
+- **The running kernel**: update it and restart at a time you choose.
+- **Fixes announced but not published yet** for your system: nothing to do; and, only when your server has no
+  security updates source, that it needs one.
 
 ## Where to look
 

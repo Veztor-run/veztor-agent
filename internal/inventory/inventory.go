@@ -40,6 +40,9 @@ type Component struct {
 	SourceVersion string `json:"source_version,omitempty"`
 	Arch          string `json:"arch,omitempty"`
 	Scope         string `json:"scope,omitempty"` // prod | dev
+	// Obsolete: deb only, no apt source on the machine offers this package any more (left over
+	// from an older release, or an old kernel). Omitted when false.
+	Obsolete bool `json:"obsolete,omitempty"`
 }
 
 type Asset struct {
@@ -162,7 +165,11 @@ func (a *Asset) hash() string {
 	attrs, _ := json.Marshal(a.Attrs) // map keys are sorted by encoding/json
 	h.Write([]byte(a.Kind + "\n" + a.StableKey + "\n" + a.DisplayName + "\n" + string(attrs) + "\n"))
 	for _, c := range a.Components {
-		h.Write([]byte(strings.Join([]string{c.Ecosystem, c.Name, c.Version, c.SourceName, c.SourceVersion, c.Arch, c.Scope}, "\x00") + "\n"))
+		line := strings.Join([]string{c.Ecosystem, c.Name, c.Version, c.SourceName, c.SourceVersion, c.Arch, c.Scope}, "\x00")
+		if c.Obsolete { // only then, so assets with no obsolete package keep the hash they had
+			line += "\x00obsolete"
+		}
+		h.Write([]byte(line + "\n"))
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }

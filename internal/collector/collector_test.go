@@ -33,6 +33,10 @@ func fixture(t *testing.T) string {
 		return p
 	}
 	oldD, oldO, oldM, oldS := dpkgStatusPath, osReleasePath, machineIDPaths, dockerSocket
+	oldL, oldK := aptListsDir, kernelReleasePath
+	aptListsDir = filepath.Join(dir, "lists") // none: nothing is marked obsolete
+	kernelReleasePath = write("osrelease", "6.1.0-18-amd64\n")
+	t.Cleanup(func() { aptListsDir, kernelReleasePath = oldL, oldK })
 	dpkgStatusPath = write("status", "Package: a\nStatus: install ok installed\nVersion: 1\nArchitecture: amd64\n\nPackage: b\nStatus: install ok installed\nVersion: 2\nArchitecture: amd64\n\nPackage: c\nStatus: install ok installed\nVersion: 3\nArchitecture: all\n")
 	osReleasePath = write("os-release", "PRETTY_NAME=\"Ubuntu 22.04.4 LTS\"\nID=ubuntu\nVERSION_ID=\"22.04\"\nVERSION_CODENAME=jammy\n")
 	machineIDPaths = []string{write("machine-id", "abc123\n")}
@@ -50,6 +54,9 @@ func TestCollectHost(t *testing.T) {
 	h := col.Assets[0]
 	if h.Kind != inventory.KindHost || h.StableKey != inventory.HostKey("abc123") || len(h.Components) != 3 {
 		t.Fatalf("unexpected host: %+v", h)
+	}
+	if h.Attrs["kernel"] != "6.1.0-18-amd64" {
+		t.Fatalf("kernel attr: %+v", h.Attrs)
 	}
 	if h.Attrs["os"] != "Ubuntu 22.04.4 LTS" || h.Attrs["os_id"] != "ubuntu" || h.Attrs["os_version_id"] != "22.04" || h.Attrs["os_codename"] != "jammy" {
 		t.Fatalf("os attrs wrong: %+v", h.Attrs)
