@@ -141,6 +141,10 @@ func collectSystem(machineID, label string) (*inventory.Asset, Result) {
 	}
 	if manager == "dpkg" {
 		markObsolete(comps)
+		// A second pass over the same file. When it fails the leftovers stay "unknown".
+		if _, err := f.Seek(0, io.SeekStart); err == nil {
+			_ = markNeededBy(comps, f)
+		}
 	}
 	osr := readOSRelease()
 	attrs := map[string]string{

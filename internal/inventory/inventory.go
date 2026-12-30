@@ -47,6 +47,9 @@ type Component struct {
 	// Obsolete: deb only, no apt source on the machine offers this package any more (left over
 	// from an older release, or an old kernel). Omitted when false.
 	Obsolete bool `json:"obsolete,omitempty"`
+	// NeededBy: obsolete packages only, the installed packages that would have to be removed with
+	// this one. Empty means none does; nil (omitted) means unknown.
+	NeededBy *[]string `json:"needed_by,omitempty"`
 }
 
 type Asset struct {
@@ -172,6 +175,9 @@ func (a *Asset) hash() string {
 		line := strings.Join([]string{c.Ecosystem, c.Name, c.Version, c.SourceName, c.SourceVersion, c.Arch, c.Scope}, "\x00")
 		if c.Obsolete { // only then, so assets with no obsolete package keep the hash they had
 			line += "\x00obsolete"
+		}
+		if c.NeededBy != nil {
+			line += "\x00needed:" + strings.Join(*c.NeededBy, ",")
 		}
 		h.Write([]byte(line + "\n"))
 	}
